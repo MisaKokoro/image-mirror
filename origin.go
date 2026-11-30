@@ -1,0 +1,67 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"github.com/opencontainers/go-digest"
+)
+
+type originClient struct {
+	url    string
+	client http.Client
+}
+
+func newOrigin(ctx context.Context, raw string, d digest.Digest) (*originClient, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("invalid origin repository URL")
+	}
+	opts := []name.Option{}
+	if u.Scheme == "http" {
+		opts = append(opts, name.Insecure)
+	}
+	repo, err := name.NewRepository(u.Host+u.Path, opts...)
+	if err != nil {
+		return nil, err
+	}
+	auth, err := authn.Resolve(ctx, authn.DefaultKeychain, repo)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := transport.NewWithContext(ctx, repo.Registry, auth, http.DefaultTransport, []string{repo.Scope("pull")})
+	if err != nil {
+		return nil, err
+	}
+	endpoint := u.Scheme + "://" + repo.RegistryStr() + "/v2/" + repo.RepositoryStr() + "/blobs/" + d.String()
+	return &originClient{endpoint, http.Client{Transport: rt}}, nil
+}
+func (o *originClient) read(ctx context.Context, start, end, size int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", o.url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, end-1))
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	want := fmt.Sprintf("bytes %d-%d/%d", start, end-1, size)
+	encoding := resp.Header.Get("Content-Encoding")
+	if resp.StatusCode != 206 || resp.Header.Get("Content-Range") != want || (encoding != "" && encoding != "identity") {
+		return nil, fmt.Errorf("unexpected origin response to range (%d)", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, end-start+1))
+	if err == nil && int64(len(data)) != end-start {
+		err = fmt.Errorf("invalid origin range length")
+	}
+	return data, err
+}
