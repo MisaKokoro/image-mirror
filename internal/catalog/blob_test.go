@@ -27,7 +27,7 @@ func (f readRange) ReadRange(ctx context.Context, start, end, size int64) ([]byt
 func TestBlobReadBoundaries(t *testing.T) {
 	const contents = "abcdefghij"
 	d := digest.FromString(contents)
-	root := "tenant/v1/blob/" + d.String() + "/"
+	root := "image-mirror/v1/blob/" + d.String() + "/"
 	var keys []string
 	store := readObject(func(ctx context.Context, key string) ([]byte, error) {
 		if _, ok := ctx.Deadline(); !ok {
@@ -35,8 +35,10 @@ func TestBlobReadBoundaries(t *testing.T) {
 		}
 		keys = append(keys, key)
 		switch key {
+		case "image-mirror/v1/origin/registry.example/team/repo/" + d.String():
+			return []byte("https"), nil
 		case root + "info":
-			return []byte(`{"size":10,"chunkSize":4,"origin":"https://registry.example/team/repo"}`), nil
+			return []byte(`{"size":10,"chunkSize":4}`), nil
 		case root + "chunks/0":
 			return []byte("abcd"), nil
 		case root + "chunks/1", root + "chunks/2":
@@ -61,8 +63,8 @@ func TestBlobReadBoundaries(t *testing.T) {
 			return []byte(contents[start:end]), nil
 		}), nil
 	}
-	repo := catalog.New(store, "/tenant/v1/", time.Second, open)
-	blob, err := repo.OpenBlob(t.Context(), d)
+	repo := catalog.New(store, time.Second, open)
+	blob, err := repo.OpenBlob(t.Context(), d, "registry.example/team/repo")
 	if err != nil {
 		t.Fatal(err)
 	}

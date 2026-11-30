@@ -18,17 +18,20 @@
 
 ## 预热端存储约定
 
-所有 key 均以 `<prefix>/` 开头，默认前缀为 `image-mirror/v1`。下表列出剩余部分。
+所有 key 共用固定的布局版本 `image-mirror/v1/`。代理和预热端自动生成下列后缀。升级前使用其他存储前缀的部署需要把对象迁移到该路径或重新预热。
 
 | Key | Value |
 | --- | --- |
 | `ref/docker.io/library/ubuntu:latest` | 转换后的 manifest 或 image index 的 digest，纯文本，无换行 |
 | `manifest/<digest>` | manifest 或 index 的原始 JSON 字节，摘要必须与 key 相符 |
-| `blob/<digest>/info` | JSON，如 `{"size":1048577,"chunkSize":262144,"origin":"https://registry-1.docker.io/library/ubuntu"}` |
+| `blob/<digest>/info` | JSON，如 `{"size":1048577,"chunkSize":262144}` |
 | `blob/<digest>/chunks/<i>` | 第 i 块原始字节。块号从 0 开始，用十进制表示，尾块保留实际长度 |
-| `url/<sha256-digest>` | 可选。对使用稳定、唯一对象路径的存储重定向，取 `scheme://host/escaped-path` 的 SHA-256 作 key，value 为该 blob 的 digest。查询串中的临时签名不参与寻址 |
+| `origin/<registry>/<repository>/<digest>` | 该仓库提供此原始 blob 的协议，纯文本 `http` 或 `https` |
+| `url/<sha256-digest>` | 可选。对使用稳定、唯一对象路径的存储重定向，取 `scheme://host/escaped-path` 的 SHA-256 作 key，value 为含 `digest` 和 `repository`（如 `docker.io/library/ubuntu`）的 JSON 对象，兼容旧的纯 digest 映射。查询串中的临时签名不参与寻址 |
 
-原始压缩层、config 和 turboOCI 元信息均按各自的 blob digest 分块。原始层的 `origin` 是能按同一 digest 取回相同字节的 registry 仓库 URL。源站凭证按代理进程的 Docker 凭证配置读取。转换生成的 blob 省略 `origin`。固定同一前缀及 digest 的分块大小，每个对象最多 16 MiB。预热时先写数据、info 及 manifest，最后发布 ref。保留生成的元信息、ref、manifest 及 blob info，只有可回源的层块适合淘汰。
+原始压缩层、config 和 turboOCI 元信息均按各自的 blob digest 分块。预热端为每个能够按 digest 提供相同原始字节的仓库写入独立的 `origin` 记录。源站凭证按代理进程的 Docker 凭证配置读取。转换生成的 blob 省略 `origin`。同一 digest 使用固定的分块大小，每个对象最多 16 MiB。预热时先写数据、info 及 manifest，最后发布 ref。保留生成的元信息、ref、manifest、origin 及 blob info，只有可回源的层块适合淘汰。
+
+Docker 客户端负责展开短名。在配置了 hosts.toml 的 Docker 28.5.2 上，`docker pull ubuntu:latest` 和 `docker pull docker.io/library/ubuntu:latest` 都向代理发出 `HEAD /v2/library/ubuntu/manifests/latest?ns=docker.io`。代理从 `ns` 读取源仓域名（含端口），从路径读取仓库名和 tag 或 digest。Registry V2 的 manifest 和 blob 请求缺少有效的唯一 `ns` 时返回 400。OverlayBD 的原始 registry URL 已含源仓地址，可直接解析。Docker Hub 的 `registry-1.docker.io` 和 `index.docker.io` 按同一源仓 `docker.io` 寻址。
 
 manifest 支持按 tag 或 digest 的 GET/HEAD。tag 缺失返回 404，供客户端向原 registry 拉取。Blob GET 支持完整内容或单一 HTTP byte range；HEAD 只读取 info。代理流式返回跨块请求，缺块时只向预热记录指定的源仓请求所需区间，校验 206、Content-Range 和实际长度。生成的元信息缺块会使本次读取失败，需要预热端恢复。
 
@@ -44,7 +47,7 @@ export CGO_LDFLAGS="-L$sdk_root/build-mooncake/mooncake-store/src/shared"
 export LD_LIBRARY_PATH="$sdk_root/build-mooncake/mooncake-store/src/shared:$sdk_root/build-mooncake/mooncake-common:$sdk_root/deps/mooncake/root/usr/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 go build -tags mooncake -o image-mirror .
 ./image-mirror -listen "$MIRROR_LISTEN" -master "$MOONCAKE_MASTER" \
-  -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP" -prefix "$MIRROR_PREFIX"
+  -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP"
 ```
 
 `-local` 是 SDK 客户端可达的本机地址。`-listen` 默认为 `127.0.0.1:5000`。普通协议测试可直接执行 `go test -race ./...`。

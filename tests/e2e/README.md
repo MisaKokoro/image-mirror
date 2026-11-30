@@ -48,11 +48,11 @@
 
 ```bash
 ./test.sh init --master "$MOONCAKE_MASTER" --metadata "$MOONCAKE_METADATA" \
-  --local-ip "$MOONCAKE_LOCAL_IP" --prefix "$MIRROR_PREFIX"
+  --local-ip "$MOONCAKE_LOCAL_IP"
 ./test.sh start
 ```
 
-`start` 在外部模式只连接配置的集群。本地模式另起专用的 master 和 storage。两种模式都由显式的 `seed` 命令写入测试数据。使用已有预热数据时可直接调用 `./test.sh docker pull`。验证自带 fixture 时使用独立测试前缀，`seed` 会写入 BusyBox、turboOCI 元数据及原始层，特意保留一个空块用于回源测试。
+`start` 在外部模式只连接配置的集群。本地模式另起专用的 master 和 storage。两种模式都由显式的 `seed` 命令写入测试数据。使用已有预热数据时可直接调用 `./test.sh docker pull`。验证自带 fixture 时使用独立测试集群，`seed` 会写入 BusyBox、turboOCI 元数据及原始层，特意保留一个空块用于回源测试。
 
 ## 初始化与配置
 
@@ -60,7 +60,7 @@
 
 | init 参数 | 用途 |
 | --- | --- |
-| `--prefix`、`--chunk-size` | 对象 key 前缀和测试预热块大小，默认 e2e-official/v1 和 256 KiB |
+| `--chunk-size` | 测试预热块大小，默认 256 KiB，同一 digest 使用固定块大小 |
 | `--mirror-listen-host`、`--mirror-port`、`--timeout` | image-mirror 监听地址、端口和单次读取超时 |
 | `--registry-listen-host`、`--registry-port` | 测试源仓监听地址与端口 |
 | `--api-port`、`--device-tenant` | 官方 TCMU 的本地服务端口与 snapshotter 设备 tenant |

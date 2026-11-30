@@ -16,7 +16,7 @@ destroy=api('destroy',None,ptr)
 register=api('register_buffer',i,ptr,ptr,c.c_size_t);unregister=api('unregister_buffer',i,ptr,ptr)
 put=api('put_from',i,ptr,s,ptr,c.c_size_t,ptr);size=api('get_size',c.c_int64,ptr,s)
 get=api('get_into',c.c_int64,ptr,s,ptr,c.c_size_t)
-keys=[]; namespace=cfg['prefix'].strip('/')+'/'; block=cfg['chunk_size']
+keys=[]; namespace='image-mirror/v1/'; block=cfg['chunk_size']
 cache=Path('registry-data/docker/registry/v2');turbo=base/'run/registry-data/docker/registry/v2'
 def data(root,d):
  value=(root/'blobs/sha256'/d[7:9]/d[7:]/'data').read_bytes()
@@ -32,7 +32,7 @@ def write(k,b):
  keys.append(k)
 def blob(root,d,origin=None,omit=None):
  b=data(root,d);info=dict(size=len(b),chunkSize=block)
- if origin:info['origin']=origin
+ if origin:write(f'origin/{origin}/{d}', b'http')
  write('blob/'+d+'/info',json.dumps(info).encode())
  for start in range(0,len(b),block):
   if start//block!=omit:write('blob/'+d+'/chunks/'+str(start//block),b[start:start+block])
@@ -53,7 +53,7 @@ try:
   layers=json.loads(data(cache,d))['layers']
   # Leave chunk zero of the original base layer out to exercise the range fallback.
   for n,layer in enumerate(layers):
-   blob(cache,layer['digest'],'http://'+orig+'/'+repo,0 if n==0 else None)
+   blob(cache,layer['digest'],orig+'/'+repo,0 if n==0 else None)
   busy=manifest(cache,'library/busybox','1.36.1',[orig+'/library/busybox:1.36.1','docker.io/library/busybox:1.36.1'])
   warm=manifest(turbo,repo,'turbo-gzip',[orig+'/'+repo+':warm'])
   absent='blob/'+layers[0]['digest']+'/chunks/0'

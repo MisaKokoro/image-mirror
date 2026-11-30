@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/MisaKokoro/image-mirror/internal/catalog"
+	"github.com/distribution/reference"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
@@ -29,10 +31,15 @@ func Open(ctx context.Context, raw string, d digest.Digest) (catalog.RangeReader
 	if u.Scheme == "http" {
 		opts = append(opts, name.Insecure)
 	}
-	repo, err := name.NewRepository(u.Host+u.Path, opts...)
+	repoName, err := catalog.ParseRepository(u.Host, strings.TrimPrefix(u.Path, "/"))
 	if err != nil {
 		return nil, err
 	}
+	reg, err := name.NewRegistry(u.Host, opts...)
+	if err != nil {
+		return nil, err
+	}
+	repo := reg.Repo(reference.Path(repoName))
 	auth, err := authn.Resolve(ctx, authn.DefaultKeychain, repo)
 	if err != nil {
 		return nil, err

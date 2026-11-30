@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -32,11 +31,9 @@ func run(ctx context.Context) error {
 	master := flag.String("master", "", "Mooncake master host:port")
 	metadata := flag.String("metadata", "", "Mooncake metadata endpoint")
 	local := flag.String("local", "", "Mooncake client network address")
-	prefix := flag.String("prefix", "image-mirror/v1", "Mooncake key prefix")
-	ns := flag.String("default-registry", "docker.io", "registry for requests without ns")
 	timeout := flag.Duration("timeout", 10*time.Second, "timeout per storage read or upstream range")
 	flag.Parse()
-	if *master == "" || *local == "" || *metadata == "" || *timeout <= 0 || strings.Trim(*prefix, "/") == "" {
+	if *master == "" || *local == "" || *metadata == "" || *timeout <= 0 {
 		flag.Usage()
 		return errors.New("invalid Mooncake configuration")
 	}
@@ -45,8 +42,8 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer s.Close()
-	repo := catalog.New(s, *prefix, *timeout, upstream.Open)
-	handler := registryhttp.New(repo, *ns)
+	repo := catalog.New(s, *timeout, upstream.Open)
+	handler := registryhttp.New(repo)
 	server := http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	log.Printf("serving image mirror on %s", *listen)
 	result := make(chan error, 1)

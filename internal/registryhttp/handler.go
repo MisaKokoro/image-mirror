@@ -7,17 +7,15 @@ import (
 	"strings"
 
 	"github.com/MisaKokoro/image-mirror/internal/catalog"
-	"github.com/distribution/reference"
 	"github.com/opencontainers/go-digest"
 )
 
 type Handler struct {
-	repo            *catalog.Repository
-	defaultRegistry string
+	repo *catalog.Repository
 }
 
-func New(repo *catalog.Repository, defaultRegistry string) *Handler {
-	return &Handler{repo: repo, defaultRegistry: defaultRegistry}
+func New(repo *catalog.Repository) *Handler {
+	return &Handler{repo: repo}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -40,11 +38,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveAccelerator(w, r, inner)
 		return
 	}
-	ns := r.URL.Query().Get("ns")
-	if ns == "" {
-		ns = h.defaultRegistry
+	if !strings.HasPrefix(r.URL.Path, "/v2/") {
+		fail(w, r, 404, "NAME_UNKNOWN")
+		return
 	}
-	h.serveRegistry(w, r, ns, r.URL.Path, false)
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	namespaces := query["ns"]
+	if err != nil || len(namespaces) != 1 || namespaces[0] == "" {
+		fail(w, r, 400, "NAME_INVALID")
+		return
+	}
+	h.serveRegistry(w, r, namespaces[0], r.URL.Path, false)
 }
 
 func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner string) {
@@ -57,12 +61,12 @@ func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner
 		h.serveRegistry(w, r, u.Host, u.Path, true)
 		return
 	}
-	d, err := h.repo.ResolveBlobURL(r.Context(), u.Scheme+"://"+u.Host+u.EscapedPath())
+	d, repository, err := h.repo.ResolveBlobURL(r.Context(), u.Scheme+"://"+u.Host+u.EscapedPath())
 	if err != nil {
 		readError(w, r, err, "BLOB_UNKNOWN")
 		return
 	}
-	h.blob(w, r, d)
+	h.blob(w, r, d, repository)
 }
 
 func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path string, blobOnly bool) {
@@ -77,15 +81,8 @@ func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path
 		fail(w, r, 404, "NAME_UNKNOWN")
 		return
 	}
-	if ns == "registry-1.docker.io" || ns == "index.docker.io" {
-		ns = "docker.io"
-	}
-	if ns == "docker.io" && !strings.Contains(repo, "/") {
-		repo = "library/" + repo
-	}
-	parsed, err := reference.Parse(ns + "/" + repo)
-	named, isNamed := parsed.(reference.Named)
-	if err != nil || !isNamed || !reference.IsNameOnly(named) || reference.Domain(named) != ns || strings.Contains(ns, "/") {
+	named, err := catalog.ParseRepository(ns, repo)
+	if err != nil {
 		fail(w, r, 400, "NAME_INVALID")
 		return
 	}
@@ -95,7 +92,7 @@ func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path
 			fail(w, r, 400, "DIGEST_INVALID")
 			return
 		}
-		h.blob(w, r, d)
+		h.blob(w, r, d, named.Name())
 		return
 	}
 	h.manifest(w, r, named, ref)

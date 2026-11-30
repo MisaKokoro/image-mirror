@@ -134,7 +134,7 @@ def main():
     for key,helptext in {
         'master':'外部 Mooncake master，host:port', 'metadata':'外部 metadata URL',
         'local_ip':'SDK 使用的本机 IP', 'mooncake_lib_dir':'SDK 动态库搜索路径，可用冒号分隔',
-        'prefix':'image-mirror 与预热端共享的 key 前缀', 'chunk_size':'预热块大小（字节）',
+        'chunk_size':'预热块大小（字节）',
         'timeout':'image-mirror 单次读取超时，如 10s', 'mirror_listen_host':'代理监听 IPv4 地址',
         'mirror_port':'代理 HTTP 端口', 'registry_listen_host':'源仓监听 IPv4 地址',
         'registry_port':'源仓端口', 'api_port':'官方 TCMU 本地服务端口',
@@ -168,7 +168,7 @@ def main():
             print('已生成 config/，Mooncake 模式：'+('外部' if c['master'] else '本机'))
         elif args.action == 'stop':
             stop(c)
-        elif not OPTIONS.exists() or 'prefix' not in json.loads(OPTIONS.read_text()):
+        elif not OPTIONS.exists() or 'mirror_port' not in json.loads(OPTIONS.read_text()):
             parser.error('请先运行 ./test.sh init 生成 image-mirror 配置')
         elif args.action == 'start':
             start(c)

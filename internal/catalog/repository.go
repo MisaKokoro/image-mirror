@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MisaKokoro/image-mirror/internal/objectstore"
+	"github.com/distribution/reference"
 	"github.com/opencontainers/go-digest"
 )
 
@@ -22,25 +23,22 @@ type RangeReader interface {
 
 type Repository struct {
 	store      objectstore.Reader
-	prefix     string
 	timeout    time.Duration
 	openOrigin OpenOrigin
 }
 
-// New scopes reads to prefix and applies timeout per storage or origin operation.
-// A nil openOrigin disables origin fallback.
-func New(store objectstore.Reader, prefix string, timeout time.Duration, openOrigin OpenOrigin) *Repository {
-	prefix = strings.Trim(prefix, "/")
-	if prefix != "" {
-		prefix += "/"
-	}
-	return &Repository{store: store, prefix: prefix, timeout: timeout, openOrigin: openOrigin}
+// LayoutRoot is shared with the preheater and versions the on-store format.
+const LayoutRoot = "image-mirror/v1/"
+
+// New applies timeout per storage or origin operation. A nil openOrigin disables fallback.
+func New(store objectstore.Reader, timeout time.Duration, openOrigin OpenOrigin) *Repository {
+	return &Repository{store: store, timeout: timeout, openOrigin: openOrigin}
 }
 
 func (r *Repository) get(ctx context.Context, key string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
-	return r.store.Get(ctx, r.prefix+key)
+	return r.store.Get(ctx, LayoutRoot+key)
 }
 
 func (r *Repository) mappedDigest(ctx context.Context, key string) (digest.Digest, error) {
@@ -59,9 +57,49 @@ func (r *Repository) ResolveTag(ctx context.Context, canonicalTag string) (diges
 	return r.mappedDigest(ctx, "ref/"+canonicalTag)
 }
 
-// ResolveBlobURL accepts the stable escaped URL without temporary query parameters.
-func (r *Repository) ResolveBlobURL(ctx context.Context, stableURL string) (digest.Digest, error) {
-	return r.mappedDigest(ctx, "url/"+digest.FromString(stableURL).String())
+// ParseRepository validates the two explicit parts of a wire reference.
+// Docker Hub also uses registry-1.docker.io in OverlayBD's original blob URLs.
+func ParseRepository(host, path string) (reference.Named, error) {
+	switch host {
+	case "registry-1.docker.io", "index.docker.io":
+		host = "docker.io"
+	}
+	if host == "" || strings.Contains(host, "/") || (host == "docker.io" && !strings.Contains(path, "/")) {
+		return nil, fmt.Errorf("incomplete repository")
+	}
+	ref, err := reference.Parse(host + "/" + path)
+	named, ok := ref.(reference.Named)
+	if err != nil || !ok || !reference.IsNameOnly(named) || reference.Domain(named) != host {
+		return nil, fmt.Errorf("invalid repository")
+	}
+	return named, nil
+}
+
+// ResolveBlobURL accepts registered redirect URLs. Older mappings contain only a digest.
+func (r *Repository) ResolveBlobURL(ctx context.Context, stableURL string) (digest.Digest, string, error) {
+	raw, err := r.get(ctx, "url/"+digest.FromString(stableURL).String())
+	if err != nil {
+		return "", "", err
+	}
+	if d, err := digest.Parse(string(raw)); err == nil {
+		return d, "", nil
+	}
+	var alias struct {
+		Digest     digest.Digest
+		Repository string
+	}
+	if err := json.Unmarshal(raw, &alias); err != nil {
+		return "", "", err
+	}
+	if err := alias.Digest.Validate(); err != nil {
+		return "", "", err
+	}
+	host, path, _ := strings.Cut(alias.Repository, "/")
+	repo, err := ParseRepository(host, path)
+	if err != nil {
+		return "", "", err
+	}
+	return alias.Digest, repo.Name(), nil
 }
 
 type Manifest struct {

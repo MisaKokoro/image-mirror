@@ -21,15 +21,19 @@ import (
 type objects map[string][]byte
 
 func (s objects) Get(_ context.Context, k string) ([]byte, error) {
-	b, ok := s[k]
+	relative, valid := strings.CutPrefix(k, catalog.LayoutRoot)
+	if !valid {
+		return nil, fmt.Errorf("unversioned object key %q", k)
+	}
+	b, ok := s[relative]
 	if !ok {
 		return nil, fs.ErrNotExist
 	}
 	return b, nil
 }
 
-func newMirror(s objects, ns string, timeout time.Duration) http.Handler {
-	return registryhttp.New(catalog.New(s, "", timeout, upstream.Open), ns)
+func newMirror(s objects, timeout time.Duration) http.Handler {
+	return registryhttp.New(catalog.New(s, timeout, upstream.Open))
 }
 
 func request(m http.Handler, method, path, span string) *httptest.ResponseRecorder {
@@ -46,8 +50,8 @@ func TestManifest(t *testing.T) {
 	data := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`)
 	d := digest.FromBytes(data).String()
 	s := objects{"ref/docker.io/library/ubuntu:latest": []byte(d), "manifest/" + d: data}
-	m := newMirror(s, "docker.io", time.Second)
-	for _, path := range []string{"/v2/ubuntu/manifests/latest", "/v2/library/ubuntu/manifests/latest?ns=docker.io", "/v2/library/ubuntu/manifests/" + d} {
+	m := newMirror(s, time.Second)
+	for _, path := range []string{"/v2/library/ubuntu/manifests/latest?ns=docker.io", "/v2/library/ubuntu/manifests/" + d + "?ns=docker.io"} {
 		for _, method := range []string{"GET", "HEAD"} {
 			w := request(m, method, path, "")
 			if w.Code != 200 || w.Header().Get("Docker-Content-Digest") != d || w.Header().Get("Content-Type") != "application/vnd.oci.image.index.v1+json" || (method == "GET" && !bytes.Equal(w.Body.Bytes(), data)) || (method == "HEAD" && w.Body.Len() != 0) {
@@ -58,8 +62,24 @@ func TestManifest(t *testing.T) {
 	if w := request(m, "GET", "/v2/library/ubuntu/manifests/latest?ns=example.com", ""); w.Code != 404 || !strings.Contains(w.Body.String(), "MANIFEST_UNKNOWN") {
 		t.Fatal(w)
 	}
+	for _, path := range []string{
+		"/v2/library/ubuntu/manifests/latest", "/v2/library/ubuntu/manifests/latest?ns=",
+		"/v2/library/ubuntu/manifests/latest?ns=a&ns=b", "/v2/library/ubuntu/manifests/latest?ns=bad%2Fhost",
+		"/v2/ubuntu/manifests/latest?ns=docker.io",
+	} {
+		if w := request(m, "GET", path, ""); w.Code != 400 || !strings.Contains(w.Body.String(), "NAME_INVALID") {
+			t.Fatal(path, w)
+		}
+	}
+	other := []byte(`{"schemaVersion":2,"layers":[]}`)
+	otherDigest := digest.FromBytes(other).String()
+	s["ref/registry.lan:5000/library/ubuntu:latest"] = []byte(otherDigest)
+	s["manifest/"+otherDigest] = other
+	if w := request(m, "GET", "/v2/library/ubuntu/manifests/latest?ns=registry.lan:5000", ""); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), other) {
+		t.Fatal(w)
+	}
 	s["manifest/"+d] = []byte("{}")
-	if request(m, "GET", "/v2/ubuntu/manifests/latest", "").Code != 503 {
+	if request(m, "GET", "/v2/library/ubuntu/manifests/latest?ns=docker.io", "").Code != 503 {
 		t.Fatal("accepted corrupt manifest")
 	}
 }
@@ -68,11 +88,11 @@ func TestBlobRanges(t *testing.T) {
 	d := digest.FromString("0123456789").String()
 	root := "blob/" + d + "/"
 	s := objects{root + "info": []byte(`{"size":10,"chunkSize":4}`), root + "chunks/0": []byte("0123"), root + "chunks/1": []byte("4567"), root + "chunks/2": []byte("89")}
-	m := newMirror(s, "docker.io", time.Second)
+	m := newMirror(s, time.Second)
 	alias := "https://storage.example/opaque%20file"
 	s["url/"+digest.FromString(alias).String()] = []byte(d)
 	path := "/v2/library/ubuntu/blobs/" + d
-	for _, path := range []string{path, "/https://registry-1.docker.io" + path, "/" + alias + "?signature=temporary"} {
+	for _, path := range []string{path + "?ns=docker.io", "/https://registry-1.docker.io" + path, "/" + alias + "?signature=temporary"} {
 		for _, tc := range []struct {
 			span, body, cr string
 			code           int
@@ -85,6 +105,7 @@ func TestBlobRanges(t *testing.T) {
 			}
 		}
 	}
+	path += "?ns=docker.io"
 	for _, span := range []string{"bytes=10-", "bytes=3-1", "bytes=-", "bytes=0-1,4-5"} {
 		if w := request(m, "GET", path, span); w.Code != 416 || w.Header().Get("Content-Range") != "bytes */10" {
 			t.Fatal(w)
@@ -119,8 +140,8 @@ func TestMixedOrigin(t *testing.T) {
 	defer origin.Close()
 	root := "blob/" + d + "/"
 	s := objects{root + "info": []byte(fmt.Sprintf(`{"size":10,"chunkSize":4,"origin":"%s/team/demo"}`, origin.URL)), root + "chunks/0": []byte("0123"), root + "chunks/2": []byte("89")}
-	m := newMirror(s, "example.com", 3*time.Second)
-	w := request(m, "GET", "/https://example.com"+path, "bytes=2-8")
+	m := newMirror(s, 3*time.Second)
+	w := request(m, "GET", "/"+origin.URL+path, "bytes=2-8")
 	if w.Code != 206 || w.Body.String() != "2345678" || fmt.Sprint(requests) != "[bytes=4-7]" {
 		t.Fatalf("response=%v body=%s upstream=%v", w.Code, w.Body, requests)
 	}
@@ -132,15 +153,55 @@ func TestMixedOrigin(t *testing.T) {
 func TestTruncatedStream(t *testing.T) {
 	d := digest.FromString("abcdefgh").String()
 	root := "blob/" + d + "/"
-	m := newMirror(objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/0": []byte("abcd")}, "docker.io", time.Second)
+	m := newMirror(objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/0": []byte("abcd")}, time.Second)
 	srv := httptest.NewServer(m)
 	defer srv.Close()
-	resp, err := srv.Client().Get(srv.URL + "/v2/demo/blobs/" + d)
+	resp, err := srv.Client().Get(srv.URL + "/v2/library/demo/blobs/" + d + "?ns=docker.io")
 	if err == nil {
 		defer resp.Body.Close()
 		_, err = io.ReadAll(resp.Body)
 	}
 	if err == nil {
 		t.Fatal("missing tail reported success")
+	}
+}
+
+func TestSharedBlobUsesRequestRepository(t *testing.T) {
+	const data = "abcd"
+	d := digest.FromString(data).String()
+	s := objects{"blob/" + d + "/info": []byte(`{"size":4,"chunkSize":4}`)}
+	m := newMirror(s, time.Second)
+	path := "/v2/team/demo/blobs/" + d
+	for i := 0; i < 2; i++ {
+		calls := make(chan string, 2)
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v2/" {
+				return
+			}
+			calls <- r.URL.Path
+			http.ServeContent(w, r, "blob", time.Time{}, strings.NewReader(data))
+		}))
+		defer origin.Close()
+		host := strings.TrimPrefix(origin.URL, "http://")
+		s["origin/"+host+"/team/demo/"+d] = []byte("http")
+		alias := fmt.Sprintf("https://cdn.example/object%d", i)
+		s["url/"+digest.FromString(alias).String()] = []byte(fmt.Sprintf(`{"digest":%q,"repository":%q}`, d, host+"/team/demo"))
+		for _, target := range []string{path + "?ns=" + host, "/" + alias} {
+			w := request(m, "GET", target, "bytes=1-2")
+			if w.Code != 206 || w.Body.String() != "bc" {
+				t.Fatal(target, w)
+			}
+			select {
+			case p := <-calls:
+				if p != path {
+					t.Fatal(p)
+				}
+			default:
+				t.Fatal("wrong origin for", target)
+			}
+		}
+	}
+	if w := request(m, "GET", path+"?ns=unknown.example", "bytes=1-2"); w.Code != 503 {
+		t.Fatal(w)
 	}
 }

@@ -10,7 +10,7 @@ CONFIG = ROOT / 'config'
 STATE = ROOT / 'state'
 OPTIONS = ROOT / 'options.json'
 DEFAULTS = dict(master='', metadata='', local_ip='127.0.0.1', mooncake_lib_dir='',
-                prefix='e2e-official/v1', chunk_size=262144, timeout='10s',
+                chunk_size=262144, timeout='10s',
                 local_port_base=22401, mirror_listen_host='127.0.0.1', mirror_port=22408,
                 registry_listen_host='127.0.0.1', registry_port=22406, api_port=22407, device_tenant=58)
 
@@ -56,8 +56,8 @@ def validate(c):
         ports.extend(range(c['local_port_base'], c['local_port_base'] + 5))
     if len(set(ports)) != len(ports) or any(not 1 <= p <= 65535 for p in ports):
         raise ValueError('本地监听端口重复或超出范围')
-    if not c['prefix'].strip('/') or not 1 <= c['chunk_size'] <= 16 << 20:
-        raise ValueError('prefix 不能为空，chunk-size 必须在 1 到 16777216 之间')
+    if not 1 <= c['chunk_size'] <= 16 << 20:
+        raise ValueError('chunk-size 必须在 1 到 16777216 之间')
     if not 1 <= c['device_tenant'] <= 255:
         raise ValueError('device-tenant 须在 1 到 255 之间')
 
@@ -85,7 +85,7 @@ def generate(c):
     source, mirror = registry(c), mirror_url(c)
     master, metadata = connection(c)
     save(CONFIG/'image-mirror.json', dict(master=master, metadata=metadata, local=c['local_ip'],
-         listen=f"{c['mirror_listen_host']}:{c['mirror_port']}", prefix=c['prefix'], timeout=c['timeout']))
+         listen=f"{c['mirror_listen_host']}:{c['mirror_port']}", timeout=c['timeout']))
     hosts = CONFIG/'mirror-hosts'/str(c['registry_port'])/'certs.d'
     entry = f'[host."{mirror}"]\n  capabilities = ["pull", "resolve"]\n'
     for name, text in [('_default', entry), (source, f'server = "http://{source}"\n'+entry)]:
