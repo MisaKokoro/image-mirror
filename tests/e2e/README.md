@@ -22,6 +22,28 @@
 ./test.sh docker run --rm --network none 127.0.0.1:22406/library/busybox:1.36.1 /bin/busybox sha256sum /bin/busybox
 ```
 
+## 单独运行 Mooncake
+
+在测试目录执行以下命令可只启动本机 TCP master 和 256 MiB 内存 storage：
+
+```bash
+./mooncake.sh start
+./mooncake.sh status
+```
+
+首次启动默认使用 22701 至 22705 这五个连续端口。`./mooncake.sh start --port-base 22721` 可选择另一组端口；后续启动沿用该选择。脚本等到 storage 注册成功才打印 master、metadata 和匹配的 `test.sh init` 命令。使用默认端口时，可以这样接入：
+
+```bash
+./test.sh init --master 127.0.0.1:22701 --metadata http://127.0.0.1:22704/metadata --local-ip 127.0.0.1
+./test.sh start
+./test.sh seed
+./test.sh verify
+./test.sh stop
+./mooncake.sh stop
+```
+
+独立集群的 PID、配置和日志保存在 `standalone-mooncake/`。`test.sh stop` 后可以继续使用该集群。`mooncake.sh stop` 会释放本次实例的内存对象，下次使用测试 fixture 时重新 seed。
+
 ## 连接外部 Mooncake
 
 ```bash

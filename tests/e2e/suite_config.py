@@ -134,8 +134,11 @@ http:
   addr: {c['registry_listen_host']}:{c['registry_port']}
 ''')
     if not c['master']:
-        p = c['local_port_base']
-        (CONFIG/'master.flags').write_text(f'''--rpc_address=127.0.0.1
+        write_mooncake_flags(c['local_port_base'], CONFIG, ROOT/'data/mooncake')
+
+
+def write_mooncake_flags(p, config, data):
+    (config/'master.flags').write_text(f'''--rpc_address=127.0.0.1
 --rpc_port={p}
 --rpc_thread_num=4
 --metrics_port={p+2}
@@ -146,12 +149,12 @@ http:
 --enable_ha=false
 --enable_offload=false
 --enable_disk_eviction=false
---root_fs_dir={ROOT}/data/mooncake
+--root_fs_dir={data}
 ''')
-        (CONFIG/'storage.flags').write_text(f'''--host=127.0.0.1:{p+4}
+    (config/'storage.flags').write_text(f'''--host=127.0.0.1:{p+4}
 --port={p+1}
---metadata_server={metadata}
---master_server_address={master}
+--metadata_server=http://127.0.0.1:{p+3}/metadata
+--master_server_address=127.0.0.1:{p}
 --protocol=tcp
 --global_segment_size=256MB
 --local_buffer_size=16MB

@@ -6,36 +6,18 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import socket
 import subprocess
 import sys
-import time
 import urllib.request
 
-from suite_config import (BASE, CONFIG, OPTIONS, ROOT, STATE, connection, environment,
+from local_mooncake import start_cluster
+from suite_process import pid, spawn, stop_service
+from suite_config import (BASE, CONFIG, OPTIONS, ROOT, STATE, environment,
                           generate, mirror_url, registry, save, settings, validate)
 
 SERVICES = ('master', 'storage', 'mirror', 'mountns', 'registry', 'tcmu', 'snapshotter', 'containerd', 'docker')
 LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-def proc_start(pid):
-    try:
-        fields = Path('/proc', str(pid), 'stat').read_text().rsplit(')', 1)[1].split()
-        return None if fields[0] == 'Z' else fields[19]
-    except (FileNotFoundError, ProcessLookupError):
-        return None
-
-
-def pid(name):
-    path = STATE/(name+'.pid.json')
-    if path.exists():
-        record = json.loads(path.read_text())
-        start = proc_start(record['pid'])
-        if start is not None and start == record['start']:
-            return record['pid']
-    return None
 
 
 def docker(args):
@@ -50,36 +32,6 @@ def stopped():
     running = [name for name in SERVICES if pid(name)]
     if running:
         raise RuntimeError('已有本目录进程：'+', '.join(running)+'；可用 ./test.sh status 或 stop 管理')
-
-
-def spawn(name, args, env, check):
-    with (ROOT/'logs'/(name+'.log')).open('ab') as log:
-        process = subprocess.Popen(args, env=env, cwd=ROOT, stdin=subprocess.DEVNULL,
-                                   stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    save(STATE/(name+'.pid.json'), {'pid': process.pid, 'start': proc_start(process.pid)})
-    for _ in range(80):
-        if process.poll() is not None:
-            break
-        try:
-            if check():
-                return
-        except (OSError, subprocess.SubprocessError):
-            pass
-        time.sleep(.25)
-    raise RuntimeError(f'{name} 未就绪，见 logs/{name}.log')
-
-
-def stop_service(name):
-    current = pid(name)
-    if current:
-        os.kill(current, signal.SIGTERM)
-        for _ in range(150):
-            if not pid(name):
-                break
-            time.sleep(.1)
-        else:
-            raise RuntimeError(f'{name} 未退出，见 logs/{name}.log')
-    (STATE/(name+'.pid.json')).unlink(missing_ok=True)
 
 
 def ready_command(args, env):
@@ -143,14 +95,8 @@ def start(c):
     env = environment(c)
     try:
         if not c['master']:
-            p = c['local_port_base']
-            server = BASE/'build-mooncake/mooncake-store/src'
-            spawn('master',[server/'mooncake_master','--flagfile='+str(CONFIG/'master.flags')],env,lambda: tcp_ready(p+3))
-            def segment_ready():
-                with LOCAL_HTTP.open(f'http://127.0.0.1:{p+2}/get_segments_detail', timeout=2) as resp:
-                    return any(s['segment_name']==f'127.0.0.1:{p+4}' and s['status']=='OK'
-                               for s in json.load(resp)['segments'])
-            spawn('storage',[server/'mooncake_client','--flagfile='+str(CONFIG/'storage.flags')],env,segment_ready)
+            start_cluster(c['local_port_base'], BASE/'build-mooncake/mooncake-store/src',
+                          CONFIG, STATE, ROOT/'logs', env)
         flags = json.loads((CONFIG/'image-mirror.json').read_text())
         args = [str(item) for key, value in flags.items() for item in ('-'+key,value)]
         spawn('mirror',[ROOT/'bin/image-mirror',*args],env,lambda: http_ready(mirror_url(c)+'/v2/'))
