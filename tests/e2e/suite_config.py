@@ -1,0 +1,161 @@
+"""Configuration shared by the image-mirror test runner, preheater and verifier."""
+import ipaddress
+import json
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+BASE = ROOT.parent
+CONFIG = ROOT / 'config'
+STATE = ROOT / 'state'
+OPTIONS = ROOT / 'options.json'
+DEFAULTS = dict(master='', metadata='', local_ip='127.0.0.1', mooncake_lib_dir='',
+                prefix='e2e-official/v1', chunk_size=262144, timeout='10s',
+                local_port_base=22401, mirror_listen_host='127.0.0.1', mirror_port=22408,
+                registry_listen_host='127.0.0.1', registry_port=22406, api_port=22407, device_tenant=58)
+
+
+def save(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+    tmp.replace(path)
+
+
+def settings():
+    previous = json.loads(OPTIONS.read_text()) if OPTIONS.exists() else {}
+    # Carry forward the endpoints of older pool-based suites on first init.
+    return {k: previous.get(k, default) for k, default in DEFAULTS.items()}
+
+
+def endpoint(host, port):
+    return f"{'127.0.0.1' if host == '0.0.0.0' else host}:{port}"
+
+
+def registry(c):
+    return endpoint(c['registry_listen_host'], c['registry_port'])
+
+
+def mirror_url(c):
+    return 'http://' + endpoint(c['mirror_listen_host'], c['mirror_port'])
+
+
+def connection(c):
+    p = c['local_port_base']
+    return (c['master'] or f'127.0.0.1:{p}',
+            c['metadata'] or f'http://127.0.0.1:{p+3}/metadata')
+
+
+def validate(c):
+    for name in ['local_ip', 'mirror_listen_host', 'registry_listen_host']:
+        ipaddress.IPv4Address(c[name])
+    if bool(c['master']) != bool(c['metadata']):
+        raise ValueError('请同时提供 --master 和 --metadata；本地实例使用 --local-mooncake')
+    ports = [c['mirror_port'], c['registry_port'], c['api_port']]
+    if not c['master']:
+        ports.extend(range(c['local_port_base'], c['local_port_base'] + 5))
+    if len(set(ports)) != len(ports) or any(not 1 <= p <= 65535 for p in ports):
+        raise ValueError('本地监听端口重复或超出范围')
+    if not c['prefix'].strip('/') or not 1 <= c['chunk_size'] <= 16 << 20:
+        raise ValueError('prefix 不能为空，chunk-size 必须在 1 到 16777216 之间')
+    if not 1 <= c['device_tenant'] <= 255:
+        raise ValueError('device-tenant 须在 1 到 255 之间')
+
+
+def environment(c):
+    env = os.environ.copy()
+    libs = [ROOT/'lib', c['mooncake_lib_dir'], BASE/'build-mooncake/mooncake-store/src/shared',
+            BASE/'build-mooncake/mooncake-common', BASE/'deps/mooncake/root/usr/lib64',
+            env.get('LD_LIBRARY_PATH', '')]
+    env['LD_LIBRARY_PATH'] = ':'.join(str(p) for p in libs if p)
+    env['PATH'] = f"{ROOT}/bin:{env['PATH']}"
+    env.update(MC_LOG_DIR=str(ROOT/'logs'), MC_YLT_LOG_PATH=str(ROOT/'logs/rpc.log'),
+               MC_RPC_PROTOCOL='tcp', OTEL_TRACES_EXPORTER='none')
+    bypass = [env.get('NO_PROXY', env.get('no_proxy', '')), '127.0.0.1', 'localhost',
+              c['registry_listen_host'], c['mirror_listen_host']]
+    env['NO_PROXY'] = env['no_proxy'] = ','.join(v for v in bypass if v)
+    env.pop('DOCKER_CONTEXT', None)
+    return env
+
+
+def generate(c):
+    for name in ['config/client', 'logs', 'results', 'state', 'data/cache', 'data/gzipcache',
+                 'data/docker', 'data/containerd', 'data/snapshotter', 'data/mooncake']:
+        (ROOT/name).mkdir(parents=True, exist_ok=True)
+    source, mirror = registry(c), mirror_url(c)
+    master, metadata = connection(c)
+    save(CONFIG/'image-mirror.json', dict(master=master, metadata=metadata, local=c['local_ip'],
+         listen=f"{c['mirror_listen_host']}:{c['mirror_port']}", prefix=c['prefix'], timeout=c['timeout']))
+    hosts = CONFIG/'mirror-hosts'/str(c['registry_port'])/'certs.d'
+    entry = f'[host."{mirror}"]\n  capabilities = ["pull", "resolve"]\n'
+    for name, text in [('_default', entry), (source, f'server = "http://{source}"\n'+entry)]:
+        (hosts/name).mkdir(parents=True, exist_ok=True)
+        (hosts/name/'hosts.toml').write_text(text)
+    if not (CONFIG/'credentials.json').exists():
+        save(CONFIG/'credentials.json', {'auths': {}})
+    save(CONFIG/'overlaybd.json', {
+        'logConfig': {'logLevel': 0, 'logPath': str(ROOT/'logs/overlaybd.log'), 'logSizeMB': 128},
+        'cacheConfig': {'cacheType': 'file', 'cacheDir': str(ROOT/'data/cache'), 'cacheSizeGB': 2},
+        'gzipCacheConfig': {'enable': True, 'cacheDir': str(ROOT/'data/gzipcache'), 'cacheSizeGB': 1},
+        'credentialConfig': {'mode': 'file', 'path': str(CONFIG/'credentials.json')},
+        'ioEngine': 0, 'download': {'enable': False}, 'enableAudit': False,
+        'p2pConfig': {'enable': True, 'address': mirror}, 'registryFsVersion': 'v2',
+        'serviceConfig': {'enable': True, 'address': f"http://127.0.0.1:{c['api_port']}"}})
+    save(CONFIG/'snapshotter.json', {
+        'root': str(ROOT/'data/snapshotter'), 'address': str(STATE/'snapshotter.sock'),
+        'verbose': 'debug', 'rwMode': 'overlayfs', 'runtimeType': 'docker', 'autoRemoveDev': True,
+        'tenant': c['device_tenant'], 'mirrorRegistry': [{'host': source, 'insecure': True}]})
+    save(CONFIG/'docker.json', {
+        'hosts': ['unix://'+str(STATE/'docker.sock')], 'data-root': str(ROOT/'data/docker'),
+        'exec-root': str(STATE/'de'), 'pidfile': str(STATE/'docker.pid'),
+        'containerd': str(STATE/'containerd.sock'), 'containerd-namespace': 'obd-portable',
+        'containerd-plugins-namespace': 'obd-portable-plugins', 'features': {'containerd-snapshotter': True},
+        'storage-driver': 'overlaybd', 'bridge': 'none', 'iptables': False, 'ip6tables': False,
+        'ip-forward': False, 'ip-masq': False, 'insecure-registries': [source], 'debug': True})
+    (CONFIG/'containerd.toml').write_text(f'''version = 2
+root = "{ROOT}/data/containerd"
+state = "{STATE}/containerd"
+disabled_plugins = ["io.containerd.grpc.v1.cri"]
+[grpc]
+  address = "{STATE}/containerd.sock"
+[debug]
+  level = "debug"
+[proxy_plugins.overlaybd]
+  type = "snapshot"
+  address = "{STATE}/snapshotter.sock"
+''')
+    (CONFIG/'registry.yml').write_text(f'''version: 0.1
+log:
+  level: debug
+storage:
+  filesystem:
+    rootdirectory: "{ROOT}/registry-data"
+http:
+  addr: {c['registry_listen_host']}:{c['registry_port']}
+''')
+    if not c['master']:
+        p = c['local_port_base']
+        (CONFIG/'master.flags').write_text(f'''--rpc_address=127.0.0.1
+--rpc_port={p}
+--rpc_thread_num=4
+--metrics_port={p+2}
+--enable_metric_reporting=false
+--enable_http_metadata_server=true
+--http_metadata_server_host=127.0.0.1
+--http_metadata_server_port={p+3}
+--enable_ha=false
+--enable_offload=false
+--enable_disk_eviction=false
+--root_fs_dir={ROOT}/data/mooncake
+''')
+        (CONFIG/'storage.flags').write_text(f'''--host=127.0.0.1:{p+4}
+--port={p+1}
+--metadata_server={metadata}
+--master_server_address={master}
+--protocol=tcp
+--global_segment_size=256MB
+--local_buffer_size=16MB
+--threads=2
+--enable_offload=false
+--enable_http_server=false
+''')

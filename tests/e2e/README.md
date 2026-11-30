@@ -1,0 +1,50 @@
+# image-mirror 联调
+
+在测试目录内执行 `./test.sh`。脚本管理独立的 Docker、containerd、registry、官方 OverlayBD 和 Go 代理。Docker 通过私有挂载命名空间中的 hosts.toml 访问代理，OverlayBD 通过 p2pConfig 向同一地址请求 blob。
+
+## 使用
+
+```bash
+./test.sh init --help
+./test.sh init --local-mooncake
+./test.sh start
+./test.sh seed
+./test.sh verify
+./test.sh docker info --format '{{.DockerRootDir}} {{.Driver}}'
+./test.sh docker ps -a
+./test.sh status
+./test.sh stop
+```
+
+`./test.sh docker` 将后续参数交给包内 Docker CLI，并指定本目录的 `state/docker.sock`。测试用源仓默认是 `127.0.0.1:22406`。例如启动并预热后，可执行以下命令。
+
+```sh
+./test.sh docker run --rm --network none 127.0.0.1:22406/library/busybox:1.36.1 /bin/busybox sha256sum /bin/busybox
+```
+
+## 连接外部 Mooncake
+
+```bash
+./test.sh init --master "$MOONCAKE_MASTER" --metadata "$MOONCAKE_METADATA" \
+  --local-ip "$MOONCAKE_LOCAL_IP" --prefix "$MIRROR_PREFIX"
+./test.sh start
+```
+
+`start` 在外部模式只连接配置的集群。本地模式另起专用的 master 和 storage。两种模式都由显式的 `seed` 命令写入测试数据。使用已有预热数据时可直接调用 `./test.sh docker pull`。验证自带 fixture 时使用独立测试前缀，`seed` 会写入 BusyBox、turboOCI 元数据及原始层，特意保留一个空块用于回源测试。
+
+## 初始化与配置
+
+`options.json` 保存参数。停止服务后重复运行 `init`，未指定的参数沿用上一次值。迁移旧配置时继承 master、metadata、本机 IP、SDK 库目录、源仓与设备参数；旧 pool 字段在本次初始化后移除。首次全新初始化默认使用本地 Mooncake。切回本地模式用 `--local-mooncake`。
+
+| init 参数 | 用途 |
+| --- | --- |
+| `--prefix`、`--chunk-size` | 对象 key 前缀和测试预热块大小，默认 e2e-official/v1 和 256 KiB |
+| `--mirror-listen-host`、`--mirror-port`、`--timeout` | image-mirror 监听地址、端口和单次读取超时 |
+| `--registry-listen-host`、`--registry-port` | 测试源仓监听地址与端口 |
+| `--api-port`、`--device-tenant` | 官方 TCMU 的本地服务端口与 snapshotter 设备 tenant |
+| `--master`、`--metadata`、`--local-ip`、`--mooncake-lib-dir` | 外部集群和 SDK 客户端配置 |
+| `--local-port-base` | 自建 Mooncake 使用的五个连续端口，默认从 22401 开始 |
+
+`init` 生成 `config/image-mirror.json`、客户端配置、测试源仓配置及 `config/mirror-hosts/<registry-port>/certs.d/` 下的 hosts.toml。`start` 按已保存的选项重新生成服务配置。`doctor` 检查组件、动态库和 dockerd 配置。`stop` 使用记录的 PID 和进程启动时间定位本目录的进程。验证输出位于 `results/`，组件日志位于 `logs/`。
+
+脚本用于已准备好 ARM64 软件包和测试镜像的联调目录。bin/ 下需有 image-mirror、两套官方组件和包内运行时；本地 Mooncake 程序、SDK 及补充的 turboOCI gzip fixture 使用验证机父目录下的构建和数据。三个容器用例分别校验 BusyBox、预热的 turboOCI 镜像以及由源仓提供的原始 OCI 镜像。重复运行会复用 Docker 与 OverlayBD 本地缓存。
