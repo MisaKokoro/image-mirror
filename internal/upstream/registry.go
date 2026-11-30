@@ -1,4 +1,5 @@
-package main
+// Package upstream reads missing intervals from the original OCI registry.
+package upstream
 
 import (
 	"context"
@@ -7,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/MisaKokoro/image-mirror/internal/catalog"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
@@ -18,7 +20,7 @@ type originClient struct {
 	client http.Client
 }
 
-func newOrigin(ctx context.Context, raw string, d digest.Digest) (*originClient, error) {
+func Open(ctx context.Context, raw string, d digest.Digest) (catalog.RangeReader, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, fmt.Errorf("invalid origin repository URL")
@@ -42,7 +44,8 @@ func newOrigin(ctx context.Context, raw string, d digest.Digest) (*originClient,
 	endpoint := u.Scheme + "://" + repo.RegistryStr() + "/v2/" + repo.RepositoryStr() + "/blobs/" + d.String()
 	return &originClient{endpoint, http.Client{Transport: rt}}, nil
 }
-func (o *originClient) read(ctx context.Context, start, end, size int64) ([]byte, error) {
+
+func (o *originClient) ReadRange(ctx context.Context, start, end, size int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", o.url, nil)
 	if err != nil {
 		return nil, err

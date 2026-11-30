@@ -1,10 +1,9 @@
-package main
+package registryhttp_test
 
 import (
 	"bytes"
 	"context"
 	"fmt"
-	"github.com/opencontainers/go-digest"
 	"io"
 	"io/fs"
 	"net/http"
@@ -12,6 +11,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MisaKokoro/image-mirror/internal/catalog"
+	"github.com/MisaKokoro/image-mirror/internal/registryhttp"
+	"github.com/MisaKokoro/image-mirror/internal/upstream"
+	"github.com/opencontainers/go-digest"
 )
 
 type objects map[string][]byte
@@ -23,7 +27,12 @@ func (s objects) Get(_ context.Context, k string) ([]byte, error) {
 	}
 	return b, nil
 }
-func request(m mirror, method, path, span string) *httptest.ResponseRecorder {
+
+func newMirror(s objects, ns string, timeout time.Duration) http.Handler {
+	return registryhttp.New(catalog.New(s, "", timeout, upstream.Open), ns)
+}
+
+func request(m http.Handler, method, path, span string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
 	if span != "" {
 		r.Header.Set("Range", span)
@@ -32,11 +41,12 @@ func request(m mirror, method, path, span string) *httptest.ResponseRecorder {
 	m.ServeHTTP(w, r)
 	return w
 }
+
 func TestManifest(t *testing.T) {
 	data := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`)
 	d := digest.FromBytes(data).String()
 	s := objects{"ref/docker.io/library/ubuntu:latest": []byte(d), "manifest/" + d: data}
-	m := mirror{s, "", "docker.io", time.Second}
+	m := newMirror(s, "docker.io", time.Second)
 	for _, path := range []string{"/v2/ubuntu/manifests/latest", "/v2/library/ubuntu/manifests/latest?ns=docker.io", "/v2/library/ubuntu/manifests/" + d} {
 		for _, method := range []string{"GET", "HEAD"} {
 			w := request(m, method, path, "")
@@ -53,11 +63,12 @@ func TestManifest(t *testing.T) {
 		t.Fatal("accepted corrupt manifest")
 	}
 }
+
 func TestBlobRanges(t *testing.T) {
 	d := digest.FromString("0123456789").String()
 	root := "blob/" + d + "/"
 	s := objects{root + "info": []byte(`{"size":10,"chunkSize":4}`), root + "chunks/0": []byte("0123"), root + "chunks/1": []byte("4567"), root + "chunks/2": []byte("89")}
-	m := mirror{s, "", "docker.io", time.Second}
+	m := newMirror(s, "docker.io", time.Second)
 	alias := "https://storage.example/opaque%20file"
 	s["url/"+digest.FromString(alias).String()] = []byte(d)
 	path := "/v2/library/ubuntu/blobs/" + d
@@ -87,6 +98,7 @@ func TestBlobRanges(t *testing.T) {
 		t.Fatal("missing generated metadata", w)
 	}
 }
+
 func TestMixedOrigin(t *testing.T) {
 	data := "0123456789"
 	d := digest.FromString(data).String()
@@ -107,7 +119,7 @@ func TestMixedOrigin(t *testing.T) {
 	defer origin.Close()
 	root := "blob/" + d + "/"
 	s := objects{root + "info": []byte(fmt.Sprintf(`{"size":10,"chunkSize":4,"origin":"%s/team/demo"}`, origin.URL)), root + "chunks/0": []byte("0123"), root + "chunks/2": []byte("89")}
-	m := mirror{s, "", "example.com", 3 * time.Second}
+	m := newMirror(s, "example.com", 3*time.Second)
 	w := request(m, "GET", "/https://example.com"+path, "bytes=2-8")
 	if w.Code != 206 || w.Body.String() != "2345678" || fmt.Sprint(requests) != "[bytes=4-7]" {
 		t.Fatalf("response=%v body=%s upstream=%v", w.Code, w.Body, requests)
@@ -116,10 +128,11 @@ func TestMixedOrigin(t *testing.T) {
 		t.Fatal("unexpected write back")
 	}
 }
+
 func TestTruncatedStream(t *testing.T) {
 	d := digest.FromString("abcdefgh").String()
 	root := "blob/" + d + "/"
-	m := mirror{objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/0": []byte("abcd")}, "", "docker.io", time.Second}
+	m := newMirror(objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/0": []byte("abcd")}, "docker.io", time.Second)
 	srv := httptest.NewServer(m)
 	defer srv.Close()
 	resp, err := srv.Client().Get(srv.URL + "/v2/demo/blobs/" + d)

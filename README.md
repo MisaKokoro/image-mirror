@@ -2,6 +2,20 @@
 
 面向沙箱内 containerd 和 OverlayBD 的只读 turboOCIv1 镜像站。进程使用 Mooncake C SDK 的 TCP 客户端读取对象。部署在可信沙箱网络中，入口共享同一个预热命名空间，当前没有按调用者或仓库鉴权。
 
+## 代码结构
+
+根目录的 `main.go` 组装存储、回源客户端和 HTTP 服务，也是现有构建命令的入口。
+
+| 包 | 职责 |
+| --- | --- |
+| `internal/registryhttp` | 解析 Registry V2 和 OverlayBD 请求、处理 HTTP Range 与响应状态，管理已开始的响应流。 |
+| `internal/catalog` | 维护预热 key 和元数据格式，解析 tag、校验 manifest，按需拼接缓存和源站字节。 |
+| `internal/objectstore` | 定义只读对象接口和对象大小上限。缺失对象通过 `fs.ErrNotExist` 表示。 |
+| `internal/objectstore/mooncake` | 管理原生 SDK、注册缓冲区及其生命周期，实现对象读取。 |
+| `internal/upstream` | 打开源仓 blob，处理 registry 鉴权与 Range 响应校验。 |
+
+接入另一种对象存储时实现 `objectstore.Reader`，并在启动入口注入。扩展回源方式时实现 `catalog.OpenOrigin` 和 `catalog.RangeReader`。协议测试通过 HTTP 入口运行，分块读取可在 `catalog` 中独立验证。
+
 ## 预热端存储约定
 
 所有 key 均以 `<prefix>/` 开头，默认前缀为 `image-mirror/v1`。下表列出剩余部分。
