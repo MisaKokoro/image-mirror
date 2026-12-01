@@ -72,10 +72,10 @@ server = "https://registry-1.docker.io"
   capabilities = ["pull", "resolve"]
 ```
 
-将以下字段合并到 OverlayBD 配置。代理处理 `/<原始 blob URL>` 的 Range 请求。客户端版本若先访问源站以探测 URL 或鉴权，源站也需要从 VM 可达。
+将以下字段合并到 OverlayBD 配置。代理处理 `/accelerator/<原始 blob URL>` 的 Range 请求。客户端版本若先访问源站以探测 URL 或鉴权，源站也需要从 VM 可达。
 
 ```json
-{"p2pConfig":{"enable":true,"address":"http://127.0.0.1:5000"}}
+{"p2pConfig":{"enable":true,"address":"http://127.0.0.1:5000/accelerator"}}
 ```
 
 容器运行时配置见 [containerd Registry Hosts](https://github.com/containerd/containerd/blob/main/docs/hosts.md)。OverlayBD 请求格式见 [上游 RegistryFS](https://github.com/containerd/overlaybd/blob/main/src/overlaybd/registryfs/registryfs_v2.cpp)。

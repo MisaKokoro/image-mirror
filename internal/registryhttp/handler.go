@@ -35,6 +35,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inner := strings.TrimPrefix(r.URL.EscapedPath(), "/")
+	// Keep accepting unprefixed URLs from clients using the original p2pConfig.
+	inner = strings.TrimPrefix(inner, "accelerator/")
 	if strings.HasPrefix(inner, "https://") || strings.HasPrefix(inner, "http://") {
 		h.serveAccelerator(w, r, inner)
 		return

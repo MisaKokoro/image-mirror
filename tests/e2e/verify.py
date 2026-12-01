@@ -1,8 +1,8 @@
 from pathlib import Path
 import hashlib,json,subprocess,urllib.request,urllib.error,sys
-from suite_config import mirror_url, registry, settings
+from suite_config import accelerator_url, registry, settings
 cfg=settings()
-B=Path.cwd();r=B/'results';expected=json.loads((r/'seed.json').read_text());origin=registry(cfg);mirror=mirror_url(cfg)
+B=Path.cwd();r=B/'results';expected=json.loads((r/'seed.json').read_text());origin=registry(cfg);accelerator=accelerator_url(cfg)
 def run(stage,args):
  cmd=[B/'test.sh','docker',*args]
  p=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=150);(r/(stage+'.log')).write_text(p.stdout)
@@ -19,7 +19,7 @@ def checkRange():
  if boundary <= last:
   spans.extend([(boundary, min(boundary+255, last)), (max(0, boundary-4), min(boundary+5, last))])
  for start,end in spans:
-  req=urllib.request.Request(mirror+'/http://'+origin+'/v2/obd-baseline/blobs/'+d,headers={'Range':f'bytes={start}-{end}'})
+  req=urllib.request.Request(accelerator+'/http://'+origin+'/v2/obd-baseline/blobs/'+d,headers={'Range':f'bytes={start}-{end}'})
   with urllib.request.urlopen(req,timeout=15) as res:
    b=res.read()
    if res.status!=206 or res.headers.get('Content-Range')!=f'bytes {start}-{end}/{len(raw)}' or b!=raw[start:end+1]:

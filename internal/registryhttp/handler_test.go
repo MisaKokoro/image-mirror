@@ -114,7 +114,7 @@ func TestBlobRanges(t *testing.T) {
 	alias := "https://storage.example/opaque%20file"
 	s["url/"+digest.FromString(alias).String()] = []byte(d)
 	path := "/v2/library/ubuntu/blobs/" + d
-	for _, path := range []string{path + "?ns=docker.io", "/https://registry-1.docker.io" + path, "/" + alias + "?signature=temporary"} {
+	for _, path := range []string{path + "?ns=docker.io", "/https://registry-1.docker.io" + path, "/accelerator/https://registry-1.docker.io" + path, "/accelerator/" + alias + "?signature=temporary", "/" + alias + "?signature=temporary"} {
 		for _, tc := range []struct {
 			span, body, cr string
 			code           int
@@ -164,7 +164,7 @@ func TestMixedOrigin(t *testing.T) {
 	root := "blob/" + d + "/"
 	s := objects{root + "info": []byte(fmt.Sprintf(`{"size":10,"chunkSize":4,"origin":"%s/team/demo"}`, origin.URL)), root + "chunks/4/0": []byte("0123"), root + "chunks/4/2": []byte("89")}
 	m := newMirror(s, 3*time.Second)
-	w := request(m, "GET", "/"+origin.URL+path, "bytes=2-8")
+	w := request(m, "GET", "/accelerator/"+origin.URL+path, "bytes=2-8")
 	if w.Code != 206 || w.Body.String() != "2345678" || fmt.Sprint(requests) != "[bytes=4-7]" {
 		t.Fatalf("response=%v body=%s upstream=%v", w.Code, w.Body, requests)
 	}

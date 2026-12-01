@@ -58,6 +58,10 @@ def mirror_url(c):
     return 'http://' + endpoint(c['mirror_listen_host'], c['mirror_port'])
 
 
+def accelerator_url(c):
+    return mirror_url(c) + '/accelerator'
+
+
 def connection(c):
     p = c['local_port_base']
     return (c['master'] or f'127.0.0.1:{p}',
@@ -118,7 +122,7 @@ def generate(c):
         'gzipCacheConfig': {'enable': True, 'cacheDir': str(ROOT/'data/gzipcache'), 'cacheSizeGB': 1},
         'credentialConfig': {'mode': 'file', 'path': str(CONFIG/'credentials.json')},
         'ioEngine': 0, 'download': {'enable': False}, 'enableAudit': False,
-        'p2pConfig': {'enable': True, 'address': mirror}, 'registryFsVersion': 'v2',
+        'p2pConfig': {'enable': True, 'address': accelerator_url(c)}, 'registryFsVersion': 'v2',
         'serviceConfig': {'enable': True, 'address': f"http://127.0.0.1:{c['api_port']}"}})
     save(CONFIG/'snapshotter.json', {
         'root': str(ROOT/'data/snapshotter'), 'address': str(STATE/'snapshotter.sock'),

@@ -1,6 +1,6 @@
 # image-mirror 联调
 
-在测试目录内执行 `./test.sh`。脚本管理独立的 Docker、containerd、registry、官方 OverlayBD 和 Go 代理。Docker 通过私有挂载命名空间中的 hosts.toml 访问代理，OverlayBD 通过 p2pConfig 向同一地址请求 blob。
+在测试目录内执行 `./test.sh`。脚本管理独立的 Docker、containerd、registry、官方 OverlayBD 和 Go 代理。Docker 通过私有挂载命名空间中的 hosts.toml 访问代理，OverlayBD 通过 p2pConfig 向同一端口的 `/accelerator` 入口请求原始层数据。
 
 ## 使用
 
