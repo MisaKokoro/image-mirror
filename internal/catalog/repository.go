@@ -23,6 +23,7 @@ type RangeReader interface {
 
 type Repository struct {
 	store      objectstore.Reader
+	chunkSize  int64
 	timeout    time.Duration
 	openOrigin OpenOrigin
 }
@@ -31,8 +32,8 @@ type Repository struct {
 const LayoutRoot = "image-mirror/v1/"
 
 // New applies timeout per storage or origin operation. A nil openOrigin disables fallback.
-func New(store objectstore.Reader, timeout time.Duration, openOrigin OpenOrigin) *Repository {
-	return &Repository{store: store, timeout: timeout, openOrigin: openOrigin}
+func New(store objectstore.Reader, chunkSize int64, timeout time.Duration, openOrigin OpenOrigin) *Repository {
+	return &Repository{store: store, chunkSize: chunkSize, timeout: timeout, openOrigin: openOrigin}
 }
 
 func (r *Repository) get(ctx context.Context, key string) ([]byte, error) {

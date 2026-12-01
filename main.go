@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/MisaKokoro/image-mirror/internal/catalog"
+	"github.com/MisaKokoro/image-mirror/internal/objectstore"
 	"github.com/MisaKokoro/image-mirror/internal/objectstore/mooncake"
 	"github.com/MisaKokoro/image-mirror/internal/registryhttp"
 	"github.com/MisaKokoro/image-mirror/internal/upstream"
@@ -26,13 +29,34 @@ func main() {
 	}
 }
 
+func parseChunkSize(value string) (int64, error) {
+	units := int64(1)
+	number := strings.ToLower(value)
+	switch {
+	case strings.HasSuffix(number, "kib"):
+		units, number = 1<<10, strings.TrimSuffix(number, "kib")
+	case strings.HasSuffix(number, "mib"):
+		units, number = 1<<20, strings.TrimSuffix(number, "mib")
+	}
+	n, err := strconv.ParseUint(number, 10, 64)
+	if err != nil || n == 0 || n > uint64(objectstore.MaxObjectSize/units) {
+		return 0, fmt.Errorf("invalid --chunksize %q: expected 1 byte to 16 MiB", value)
+	}
+	return int64(n) * units, nil
+}
+
 func run(ctx context.Context) error {
 	listen := flag.String("listen", "127.0.0.1:5000", "HTTP listen address")
 	master := flag.String("master", "", "Mooncake master host:port")
 	metadata := flag.String("metadata", "", "Mooncake metadata endpoint")
 	local := flag.String("local", "", "Mooncake client network address")
 	timeout := flag.Duration("timeout", 10*time.Second, "timeout per storage read or upstream range")
+	chunk := flag.String("chunksize", "256KiB", "blob chunk size shared with the preheater (bytes, KiB or MiB)")
 	flag.Parse()
+	chunkSize, err := parseChunkSize(*chunk)
+	if err != nil {
+		return err
+	}
 	if *master == "" || *local == "" || *metadata == "" || *timeout <= 0 {
 		flag.Usage()
 		return errors.New("invalid Mooncake configuration")
@@ -42,10 +66,10 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer s.Close()
-	repo := catalog.New(s, *timeout, upstream.Open)
+	repo := catalog.New(s, chunkSize, *timeout, upstream.Open)
 	handler := registryhttp.New(repo)
 	server := http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
-	log.Printf("serving image mirror on %s", *listen)
+	log.Printf("serving image mirror on %s (chunksize=%d bytes)", *listen, chunkSize)
 	result := make(chan error, 1)
 	go func() { result <- server.ListenAndServe() }()
 	select {

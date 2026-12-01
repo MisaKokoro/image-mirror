@@ -38,7 +38,7 @@ func TestBlobReadBoundaries(t *testing.T) {
 		case "image-mirror/v1/origin/registry.example/team/repo/" + d.String():
 			return []byte("https"), nil
 		case root + "info":
-			return []byte(`{"size":10,"chunkSize":4}`), nil
+			return []byte(`{"size":10}`), nil
 		case root + "chunks/0":
 			return []byte("abcd"), nil
 		case root + "chunks/1", root + "chunks/2":
@@ -63,7 +63,7 @@ func TestBlobReadBoundaries(t *testing.T) {
 			return []byte(contents[start:end]), nil
 		}), nil
 	}
-	repo := catalog.New(store, time.Second, open)
+	repo := catalog.New(store, 4, time.Second, open)
 	blob, err := repo.OpenBlob(t.Context(), d, "registry.example/team/repo")
 	if err != nil {
 		t.Fatal(err)

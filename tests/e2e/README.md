@@ -22,7 +22,7 @@
 ./test.sh docker run --rm --network none 127.0.0.1:22406/library/busybox:1.36.1 /bin/busybox sha256sum /bin/busybox
 ```
 
-`./test.sh init --chunksize 1MiB` 将新 blob 的默认块大小保存为 1 MiB。`./test.sh seed --chunksize 512KiB` 可在服务运行时仅覆盖本次预热。已有 digest 沿用其 `blob/<digest>/info` 中的块大小。比较同一镜像在不同块大小下的传输次数时，可在两个空的测试实例中分别预热。
+`./test.sh init --chunksize 1MiB` 将共享块大小保存为 1 MiB。`start` 把该值传给 image-mirror，`seed` 用同一个值切块。比较同一镜像在不同块大小下的传输次数时，可在两个空的测试实例中分别预热。
 
 ## 单独运行 Mooncake
 
@@ -62,7 +62,7 @@
 
 | init 参数 | 用途 |
 | --- | --- |
-| `--chunksize`（兼容 `--chunk-size`） | 新 blob 的块大小，默认 256 KiB。接受字节整数或 KiB、MiB 后缀，范围为 1 字节至 16 MiB |
+| `--chunksize`（兼容 `--chunk-size`） | 代理和预热端共享的块大小，默认 256 KiB。接受字节整数或 KiB、MiB 后缀，范围为 1 字节至 16 MiB |
 | `--mirror-listen-host`、`--mirror-port`、`--timeout` | image-mirror 监听地址、端口和单次读取超时 |
 | `--registry-listen-host`、`--registry-port` | 测试源仓监听地址与端口 |
 | `--api-port`、`--device-tenant` | 官方 TCMU 的本地服务端口与 snapshotter 设备 tenant |

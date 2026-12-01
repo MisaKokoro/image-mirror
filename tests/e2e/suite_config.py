@@ -30,7 +30,7 @@ def parse_chunksize(value):
 
 def add_chunksize(parser):
     parser.add_argument('--chunksize', '--chunk-size', dest='chunk_size', type=parse_chunksize,
-                        help='新 blob 的块大小，如 1048576 或 1MiB，初始默认值为 256KiB')
+                        help='image-mirror 与预热端共用的块大小，如 1048576 或 1MiB，初始默认值为 256KiB')
 
 
 def save(path, value):
@@ -103,7 +103,7 @@ def generate(c):
     source, mirror = registry(c), mirror_url(c)
     master, metadata = connection(c)
     save(CONFIG/'image-mirror.json', dict(master=master, metadata=metadata, local=c['local_ip'],
-         listen=f"{c['mirror_listen_host']}:{c['mirror_port']}", timeout=c['timeout']))
+         listen=f"{c['mirror_listen_host']}:{c['mirror_port']}", timeout=c['timeout'], chunksize=c['chunk_size']))
     hosts = CONFIG/'mirror-hosts'/str(c['registry_port'])/'certs.d'
     entry = f'[host."{mirror}"]\n  capabilities = ["pull", "resolve"]\n'
     for name, text in [('_default', entry), (source, f'server = "http://{source}"\n'+entry)]:

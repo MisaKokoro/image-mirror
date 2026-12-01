@@ -11,17 +11,16 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/MisaKokoro/image-mirror/internal/objectstore"
 	"github.com/opencontainers/go-digest"
 )
 
 type Blob struct {
-	repo            *Repository
-	digest          digest.Digest
-	keyPrefix       string
-	size, chunkSize int64
-	repository      string
-	legacyOrigin    string
+	repo         *Repository
+	digest       digest.Digest
+	keyPrefix    string
+	size         int64
+	repository   string
+	legacyOrigin string
 }
 
 func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, repository string) (*Blob, error) {
@@ -32,16 +31,19 @@ func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, repository s
 	}
 	var info struct {
 		Size      *int64 `json:"size"`
-		ChunkSize int64  `json:"chunkSize"`
+		ChunkSize *int64 `json:"chunkSize"`
 		Origin    string `json:"origin"`
 	}
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return nil, fmt.Errorf("decode blob %s: %w", d, err)
 	}
-	if info.Size == nil || *info.Size < 0 || info.ChunkSize <= 0 || info.ChunkSize > objectstore.MaxObjectSize {
+	if info.Size == nil || *info.Size < 0 {
 		return nil, fmt.Errorf("invalid blob dimensions for %s", d)
 	}
-	return &Blob{repo: r, digest: d, keyPrefix: root + "chunks/", size: *info.Size, chunkSize: info.ChunkSize, repository: repository, legacyOrigin: info.Origin}, nil
+	if info.ChunkSize != nil && *info.ChunkSize != r.chunkSize {
+		return nil, fmt.Errorf("blob %s has chunkSize=%d, image-mirror configured with --chunksize=%d", d, *info.ChunkSize, r.chunkSize)
+	}
+	return &Blob{repo: r, digest: d, keyPrefix: root + "chunks/", size: *info.Size, repository: repository, legacyOrigin: info.Origin}, nil
 }
 
 func (b *Blob) Size() int64 { return b.size }
@@ -54,15 +56,16 @@ func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte
 			yield(nil, fmt.Errorf("invalid range [%d,%d) for %s", start, end, b.digest))
 			return
 		}
+		chunkSize := b.repo.chunkSize
 		var upstream RangeReader
 		for pos := start; pos < end; {
 			if err := ctx.Err(); err != nil {
 				yield(nil, err)
 				return
 			}
-			index := pos / b.chunkSize
-			base := index * b.chunkSize
-			length := min(b.chunkSize, b.size-base)
+			index := pos / chunkSize
+			base := index * chunkSize
+			length := min(chunkSize, b.size-base)
 			next := min(end, base+length)
 			data, err := b.repo.get(ctx, b.keyPrefix+strconv.FormatInt(index, 10))
 			if err == nil && int64(len(data)) != length {

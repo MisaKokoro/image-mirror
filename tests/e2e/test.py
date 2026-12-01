@@ -141,9 +141,8 @@ def main():
         'device_tenant':'本机 snapshotter 设备 tenant', 'local_port_base':'本地 Mooncake 的五个连续端口的起点'
     }.items():
         init.add_argument('--'+key.replace('_','-'),type=type(c[key]),help=helptext)
-    for name in ('start','stop','status','doctor','verify','docker'):
+    for name in ('start','stop','status','doctor','seed','verify','docker'):
         sub.add_parser(name)
-    add_chunksize(sub.add_parser('seed', help='预热测试镜像，可覆盖本次写入的块大小'))
     args = parser.parse_args()
     if args.action == 'status':
         for name in SERVICES:
@@ -176,10 +175,7 @@ def main():
         elif args.action == 'doctor':
             doctor(c)
         elif args.action == 'seed':
-            command = [sys.executable, ROOT/'seed.py']
-            if args.chunk_size is not None:
-                command.extend(['--chunksize', str(args.chunk_size)])
-            subprocess.run(command, env=environment(c), check=True)
+            subprocess.run([sys.executable, ROOT/'seed.py'], env=environment(c), check=True)
         elif args.action == 'verify':
             for mode in ('ranges','busybox','warm','cold'):
                 subprocess.run([sys.executable,ROOT/'verify.py',mode],env=environment(c),check=True)

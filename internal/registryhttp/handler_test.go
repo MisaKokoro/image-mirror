@@ -33,7 +33,7 @@ func (s objects) Get(_ context.Context, k string) ([]byte, error) {
 }
 
 func newMirror(s objects, timeout time.Duration) http.Handler {
-	return registryhttp.New(catalog.New(s, timeout, upstream.Open))
+	return registryhttp.New(catalog.New(s, 4, timeout, upstream.Open))
 }
 
 func request(m http.Handler, method, path, span string) *httptest.ResponseRecorder {
@@ -203,5 +203,15 @@ func TestSharedBlobUsesRequestRepository(t *testing.T) {
 	}
 	if w := request(m, "GET", path+"?ns=unknown.example", "bytes=1-2"); w.Code != 503 {
 		t.Fatal(w)
+	}
+}
+
+func TestBlobLayoutMismatch(t *testing.T) {
+	d := digest.FromString("0123456789").String()
+	root := "blob/" + d + "/"
+	s := objects{root + "info": []byte(`{"size":10,"chunkSize":8}`)}
+	w := request(newMirror(s, time.Second), "GET", "/v2/library/demo/blobs/"+d+"?ns=docker.io", "bytes=4-6")
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatal(w.Code, w.Body)
 	}
 }

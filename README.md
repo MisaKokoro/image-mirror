@@ -29,7 +29,7 @@
 | `origin/<registry>/<repository>/<digest>` | 该仓库提供此原始 blob 的协议，纯文本 `http` 或 `https` |
 | `url/<sha256-digest>` | 可选。对使用稳定、唯一对象路径的存储重定向，取 `scheme://host/escaped-path` 的 SHA-256 作 key，value 为含 `digest` 和 `repository`（如 `docker.io/library/ubuntu`）的 JSON 对象，兼容旧的纯 digest 映射。查询串中的临时签名不参与寻址 |
 
-原始压缩层、config 和 turboOCI 元信息均按各自的 blob digest 分块。预热端为每个能够按 digest 提供相同原始字节的仓库写入独立的 `origin` 记录。源站凭证按代理进程的 Docker 凭证配置读取。转换生成的 blob 省略 `origin`。联调预热端通过 `./test.sh init --chunksize 1MiB` 设置新 blob 的块大小，默认 256 KiB，也支持 `./test.sh seed --chunksize 512KiB` 单次覆盖。代理读取该 blob 的 `info.chunkSize` 计算块号。已有 digest 继续使用原分块大小，每个对象最多 16 MiB。预热时先写数据、info 及 manifest，最后发布 ref。保留生成的元信息、ref、manifest、origin 及 blob info，只有可回源的层块适合淘汰。
+原始压缩层、config 和 turboOCI 元信息均按各自的 blob digest 分块。预热端为每个能够按 digest 提供相同原始字节的仓库写入独立的 `origin` 记录。源站凭证按代理进程的 Docker 凭证配置读取。转换生成的 blob 省略 `origin`。代理和预热端使用相同的 `--chunksize`。代理用启动参数计算块号（字节偏移除以块大小，向下取整）及块内偏移。`info.chunkSize` 如有记录，用于核对预热布局；与启动值冲突时，该 blob 请求返回 HTTP 503。调整参数时，先按新块大小准备对应数据，再切换代理。预热时先写数据、info 及 manifest，最后发布 ref。保留生成的元信息、ref、manifest、origin 及 blob info，只有可回源的层块适合淘汰。
 
 Docker 客户端负责展开短名。在配置了 hosts.toml 的 Docker 28.5.2 上，`docker pull ubuntu:latest` 和 `docker pull docker.io/library/ubuntu:latest` 都向代理发出 `HEAD /v2/library/ubuntu/manifests/latest?ns=docker.io`。代理从 `ns` 读取源仓域名（含端口），从路径读取仓库名和 tag 或 digest。Registry V2 的 manifest 和 blob 请求缺少有效的唯一 `ns` 时返回 400。OverlayBD 的原始 registry URL 已含源仓地址，可直接解析。Docker Hub 的 `registry-1.docker.io` 和 `index.docker.io` 按同一源仓 `docker.io` 寻址。
 
@@ -47,8 +47,10 @@ export CGO_LDFLAGS="-L$sdk_root/build-mooncake/mooncake-store/src/shared"
 export LD_LIBRARY_PATH="$sdk_root/build-mooncake/mooncake-store/src/shared:$sdk_root/build-mooncake/mooncake-common:$sdk_root/deps/mooncake/root/usr/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 go build -tags mooncake -o image-mirror .
 ./image-mirror -listen "$MIRROR_LISTEN" -master "$MOONCAKE_MASTER" \
-  -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP"
+  -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP" --chunksize 256KiB
 ```
+
+`--chunksize` 默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
 
 `-local` 是 SDK 客户端可达的本机地址。`-listen` 默认为 `127.0.0.1:5000`。普通协议测试可直接执行 `go test -race ./...`。
 

@@ -13,7 +13,7 @@ def checkRange():
  d=expected['missing'].split('/')[1]
  raw=(B/'registry-data/docker/registry/v2/blobs/sha256'/d[7:9]/d[7:]/'data').read_bytes()
  cases=[]
- boundary = expected.get('missingChunkSize', cfg['chunk_size'])
+ boundary = cfg['chunk_size']
  last = len(raw) - 1
  spans = [(0, min(9, last))]
  if boundary <= last:
