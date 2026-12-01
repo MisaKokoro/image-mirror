@@ -13,8 +13,12 @@ def checkRange():
  d=expected['missing'].split('/')[1]
  raw=(B/'registry-data/docker/registry/v2/blobs/sha256'/d[7:9]/d[7:]/'data').read_bytes()
  cases=[]
- boundary=cfg["chunk_size"]
- for start,end in [(boundary,boundary+255),(max(0,boundary-4),boundary+5),(0,9)]:
+ boundary = expected.get('missingChunkSize', cfg['chunk_size'])
+ last = len(raw) - 1
+ spans = [(0, min(9, last))]
+ if boundary <= last:
+  spans.extend([(boundary, min(boundary+255, last)), (max(0, boundary-4), min(boundary+5, last))])
+ for start,end in spans:
   req=urllib.request.Request(mirror+'/http://'+origin+'/v2/obd-baseline/blobs/'+d,headers={'Range':f'bytes={start}-{end}'})
   with urllib.request.urlopen(req,timeout=15) as res:
    b=res.read()

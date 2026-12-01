@@ -1,7 +1,9 @@
 """Configuration shared by the image-mirror test runner, preheater and verifier."""
+import argparse
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -9,10 +11,26 @@ BASE = ROOT.parent
 CONFIG = ROOT / 'config'
 STATE = ROOT / 'state'
 OPTIONS = ROOT / 'options.json'
+MAX_CHUNK_SIZE = 16 << 20
 DEFAULTS = dict(master='', metadata='', local_ip='127.0.0.1', mooncake_lib_dir='',
                 chunk_size=262144, timeout='10s',
                 local_port_base=22401, mirror_listen_host='127.0.0.1', mirror_port=22408,
                 registry_listen_host='127.0.0.1', registry_port=22406, api_port=22407, device_tenant=58)
+
+
+def parse_chunksize(value):
+    match = re.fullmatch(r'([0-9]+)(KiB|MiB)?', value, re.IGNORECASE)
+    if match:
+        unit = (match[2] or '').lower()
+        size = int(match[1]) * {'': 1, 'kib': 1024, 'mib': 1024**2}[unit]
+        if 1 <= size <= MAX_CHUNK_SIZE:
+            return size
+    raise argparse.ArgumentTypeError('块大小应为 1 字节至 16 MiB 的整数，可用 KiB 或 MiB 后缀')
+
+
+def add_chunksize(parser):
+    parser.add_argument('--chunksize', '--chunk-size', dest='chunk_size', type=parse_chunksize,
+                        help='新 blob 的块大小，如 1048576 或 1MiB，初始默认值为 256KiB')
 
 
 def save(path, value):
@@ -56,7 +74,7 @@ def validate(c):
         ports.extend(range(c['local_port_base'], c['local_port_base'] + 5))
     if len(set(ports)) != len(ports) or any(not 1 <= p <= 65535 for p in ports):
         raise ValueError('本地监听端口重复或超出范围')
-    if not 1 <= c['chunk_size'] <= 16 << 20:
+    if not 1 <= c['chunk_size'] <= MAX_CHUNK_SIZE:
         raise ValueError('chunk-size 必须在 1 到 16777216 之间')
     if not 1 <= c['device_tenant'] <= 255:
         raise ValueError('device-tenant 须在 1 到 255 之间')
