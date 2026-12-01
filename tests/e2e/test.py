@@ -194,7 +194,8 @@ def main():
         elif args.action == 'seed':
             subprocess.run([sys.executable, ROOT/'seed.py'], env=environment(c), check=True)
         elif args.action == 'verify':
-            for mode in ('ranges','busybox','warm','cold'):
+            modes = ('ranges','busybox') if (ROOT/'fixture/turbo-busybox').is_dir() else ('ranges','busybox','warm','cold')
+            for mode in modes:
                 subprocess.run([sys.executable,ROOT/'verify.py',mode],env=environment(c),check=True)
 
 

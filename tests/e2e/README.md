@@ -81,3 +81,14 @@
 `init` 生成 `config/image-mirror.json`、客户端配置、测试源仓配置及 `config/etc-docker/certs.d/` 下的 hosts.toml。`start` 按已保存的选项重新生成服务配置，已有 hosts.toml 保留手动编辑。再次执行 init 会按参数重新生成默认和测试源仓的 hosts.toml。`doctor` 检查组件、动态库和 dockerd 配置。`stop` 使用记录的 PID 和进程启动时间定位本目录的进程。验证输出位于 `results/`，组件日志位于 `logs/`。
 
 脚本用于已准备好 ARM64 软件包和测试镜像的联调目录。bin/ 下需有 image-mirror、两套官方组件和包内运行时。预热脚本使用 Mooncake Python SDK 的 hard pin 和 upsert_from；可以安装对应版本的 wheel，也可使用验证机已有的 build-mooncake/mooncake-integration 扩展。本地 Mooncake 程序、SDK 及补充的 turboOCI gzip fixture 使用验证机父目录下的构建和数据。三个容器用例分别校验从源仓拉取的 BusyBox、预热的 turboOCI 镜像以及由源仓提供的原始 OCI 镜像。重复运行会复用 Docker 与 OverlayBD 本地缓存。
+
+## 仅预热 turboOCI BusyBox
+
+当 `fixture/turbo-busybox/manifest.json` 存在时，本套件使用 ARM64 BusyBox 单镜像用例。测试源 registry 的 `library/busybox:1.36.1` 须提供原始 OCI manifest 和原始压缩层。使用官方 convertor 对该源镜像执行 `--turboOCI` 转换，再用 `skopeo copy --preserve-digests` 将转换标签导出至 `dir:fixture/turbo-busybox`。拷贝 fixture 时保留 `fixture/image.json` 中预期的 BusyBox 二进制摘要。
+
+该模式的 `seed` 将源仓引用写入转换 manifest 的层 annotation `containerd.io/snapshot/image-ref`，重新计算 manifest 摘要，最后发布唯一的 `ref/docker.io/library/busybox:1.36.1`。config 和元数据包整存，原始层 info 记录总长，全部原始 chunk 均预热。`verify` 验证 Range、短名拉取的摘要及容器内文件校验。可手动执行：
+
+```sh
+./test.sh docker pull busybox:1.36.1
+./test.sh docker run -it --rm busybox:1.36.1 sh
+```
