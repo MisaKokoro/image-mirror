@@ -79,8 +79,23 @@ func TestManifest(t *testing.T) {
 		t.Fatal(w)
 	}
 	s["manifest/"+d] = []byte("{}")
-	if request(m, "GET", "/v2/library/ubuntu/manifests/latest?ns=docker.io", "").Code != 503 {
+	if request(m, "GET", "/v2/library/ubuntu/manifests/latest?ns=docker.io", "").Code != 404 {
 		t.Fatal("accepted corrupt manifest")
+	}
+}
+
+type failedStore struct{}
+
+func (failedStore) Get(context.Context, string) ([]byte, error) { return nil, context.DeadlineExceeded }
+func TestManifestStoreFailure(t *testing.T) {
+	m := registryhttp.New(catalog.New(failedStore{}, 4, time.Second, nil))
+	for _, ref := range []string{"latest", digest.FromString("manifest").String()} {
+		for _, method := range []string{"GET", "HEAD"} {
+			w := request(m, method, "/v2/team/demo/manifests/"+ref+"?ns=registry.example", "")
+			if w.Code != 404 || (method == "HEAD" && w.Body.Len() != 0) || (method == "GET" && !strings.Contains(w.Body.String(), "MANIFEST_UNKNOWN")) {
+				t.Fatal(method, ref, w)
+			}
+		}
 	}
 }
 
@@ -213,5 +228,41 @@ func TestBlobLayoutMismatch(t *testing.T) {
 	w := request(newMirror(s, time.Second), "GET", "/v2/library/demo/blobs/"+d+"?ns=docker.io", "bytes=4-6")
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestMissingBlobLayout(t *testing.T) {
+	const data = "0123456789"
+	d := digest.FromString(data).String()
+	path := "/v2/team/demo/blobs/" + d
+	var requests []string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/" {
+			return
+		}
+		requests = append(requests, r.Method+" "+r.Header.Get("Range"))
+		http.ServeContent(w, r, "blob", time.Time{}, strings.NewReader(data))
+	}))
+	defer origin.Close()
+	host := strings.TrimPrefix(origin.URL, "http://")
+	s := objects{"origin/" + host + "/team/demo/" + d: []byte("http")}
+	m := newMirror(s, time.Second)
+	target := "/" + origin.URL + path
+	w := request(m, "GET", target, "bytes=-4")
+	if w.Code != 206 || w.Body.String() != "6789" || w.Header().Get("Content-Range") != "bytes 6-9/10" ||
+		fmt.Sprint(requests) != "[HEAD  GET bytes=6-7 GET bytes=8-9]" {
+		t.Fatal(w, requests)
+	}
+	requests = nil
+	delete(s, "origin/"+host+"/team/demo/"+d)
+	if w := request(m, "GET", target, "bytes=0-3"); w.Code != 404 {
+		t.Fatal(w)
+	}
+	s["blob/"+d+"/info"] = []byte(`{"size":10,"chunkSize":4}`)
+	if w := request(m, "GET", target, "bytes=0-3"); w.Code != 503 {
+		t.Fatal(w)
+	}
+	if len(requests) != 0 {
+		t.Fatal("metadata miss contacted registry", requests)
 	}
 }

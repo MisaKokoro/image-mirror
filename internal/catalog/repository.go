@@ -18,6 +18,7 @@ import (
 type OpenOrigin func(ctx context.Context, repositoryURL string, blob digest.Digest) (RangeReader, error)
 
 type RangeReader interface {
+	Size(context.Context) (int64, error)                                   // Used when the local blob layout is missing.
 	ReadRange(ctx context.Context, start, end, size int64) ([]byte, error) // [start,end)
 }
 

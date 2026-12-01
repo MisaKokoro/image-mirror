@@ -20,6 +20,10 @@ func (f readObject) Get(ctx context.Context, key string) ([]byte, error) { retur
 
 type readRange func(context.Context, int64, int64, int64) ([]byte, error)
 
+func (f readRange) Size(context.Context) (int64, error) {
+	return 0, errors.New("unexpected origin HEAD")
+}
+
 func (f readRange) ReadRange(ctx context.Context, start, end, size int64) ([]byte, error) {
 	return f(ctx, start, end, size)
 }

@@ -32,12 +32,15 @@ def write(k,b):
   require(size(h,key)==len(b) and get(h,key,buf,len(b))==len(b) and buf[:len(b)]==b, "key conflict: "+k)
  elif rc!=0:raise RuntimeError((k,rc))
  keys.append(k)
-def ensure_blob_layout(digest, length):
+def ensure_blob_layout(digest, length, origin):
     # Reserve the layout before writing numbered chunks. Concurrent preheaters
     # must use the same boundaries even when their configured defaults differ.
     key = f'blob/{digest}/info'
     encoded = (namespace + key).encode()
-    info = json.dumps(dict(size=length, chunkSize=block)).encode()
+    layout = dict(size=length, chunkSize=block)
+    if origin:
+        layout['origin'] = 'http://' + origin
+    info = json.dumps(layout).encode()
     n = size(h, encoded)
     if n == -704:
         c.memmove(buf, info, len(info))
@@ -55,7 +58,7 @@ def ensure_blob_layout(digest, length):
 
 def blob(root,d,origin=None,omit=None):
     b = data(root, d)
-    ensure_blob_layout(d, len(b))
+    ensure_blob_layout(d, len(b), origin)
     if origin:
         write(f'origin/{origin}/{d}', b'http')
     for start in range(0, len(b), block):

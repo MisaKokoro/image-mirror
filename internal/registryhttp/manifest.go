@@ -1,6 +1,9 @@
 package registryhttp
 
 import (
+	"errors"
+	"io/fs"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -18,13 +21,13 @@ func (h *Handler) manifest(w http.ResponseWriter, r *http.Request, named referen
 		}
 		d, err = h.repo.ResolveTag(r.Context(), tagged.String())
 		if err != nil {
-			readError(w, r, err, "MANIFEST_UNKNOWN")
+			manifestUnavailable(w, r, err)
 			return
 		}
 	}
 	manifest, err := h.repo.Manifest(r.Context(), d)
 	if err != nil {
-		readError(w, r, err, "MANIFEST_UNKNOWN")
+		manifestUnavailable(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", manifest.MediaType)
@@ -33,4 +36,12 @@ func (h *Handler) manifest(w http.ResponseWriter, r *http.Request, named referen
 	if r.Method == "GET" {
 		_, _ = w.Write(manifest.Data)
 	}
+}
+
+// An unavailable manifest must let the resolver try the original registry.
+func manifestUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+	if !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("cannot serve manifest %s: %v", r.URL.Path, err)
+	}
+	fail(w, r, http.StatusNotFound, "MANIFEST_UNKNOWN")
 }

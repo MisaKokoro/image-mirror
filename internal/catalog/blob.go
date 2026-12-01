@@ -20,12 +20,29 @@ type Blob struct {
 	keyPrefix    string
 	size         int64
 	repository   string
-	legacyOrigin string
+	storedOrigin string
+	remote       RangeReader // Set when no cached layout is available.
 }
 
 func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, repository string) (*Blob, error) {
 	root := "blob/" + d.String() + "/"
+	b := &Blob{repo: r, digest: d, keyPrefix: root + "chunks/", repository: repository}
 	raw, err := r.get(ctx, root+"info")
+	if errors.Is(err, fs.ErrNotExist) && r.openOrigin != nil {
+		// With no local dimensions, even surviving chunks could use an old layout.
+		// Only a registered original layer can supply the missing bytes and size.
+		ctx, cancel := context.WithTimeout(ctx, r.timeout)
+		defer cancel()
+		b.remote, err = b.openSource(ctx)
+		if err != nil {
+			return nil, err
+		}
+		b.size, err = b.remote.Size(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return b, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +60,8 @@ func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, repository s
 	if info.ChunkSize != nil && *info.ChunkSize != r.chunkSize {
 		return nil, fmt.Errorf("blob %s has chunkSize=%d, image-mirror configured with --chunksize=%d", d, *info.ChunkSize, r.chunkSize)
 	}
-	return &Blob{repo: r, digest: d, keyPrefix: root + "chunks/", size: *info.Size, repository: repository, legacyOrigin: info.Origin}, nil
+	b.size, b.storedOrigin = *info.Size, info.Origin
+	return b, nil
 }
 
 func (b *Blob) Size() int64 { return b.size }
@@ -57,7 +75,7 @@ func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte
 			return
 		}
 		chunkSize := b.repo.chunkSize
-		var upstream RangeReader
+		upstream := b.remote
 		for pos := start; pos < end; {
 			if err := ctx.Err(); err != nil {
 				yield(nil, err)
@@ -67,13 +85,19 @@ func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte
 			base := index * chunkSize
 			length := min(chunkSize, b.size-base)
 			next := min(end, base+length)
-			data, err := b.repo.get(ctx, b.keyPrefix+strconv.FormatInt(index, 10))
-			if err == nil && int64(len(data)) != length {
-				err = fmt.Errorf("expected %d bytes, got %d", length, len(data))
+			var data []byte
+			var err error
+			if b.remote == nil {
+				data, err = b.repo.get(ctx, b.keyPrefix+strconv.FormatInt(index, 10))
+				if err == nil {
+					if int64(len(data)) != length {
+						err = fmt.Errorf("expected %d bytes, got %d", length, len(data))
+					} else {
+						data = data[pos-base : next-base]
+					}
+				}
 			}
-			if err == nil {
-				data = data[pos-base : next-base]
-			} else if b.repo.openOrigin != nil && ctx.Err() == nil {
+			if b.remote != nil || (errors.Is(err, fs.ErrNotExist) && b.repo.openOrigin != nil && ctx.Err() == nil) {
 				data, upstream, err = b.readOrigin(ctx, upstream, pos, next)
 			}
 			if err != nil {
@@ -92,11 +116,8 @@ func (b *Blob) readOrigin(ctx context.Context, client RangeReader, start, end in
 	ctx, cancel := context.WithTimeout(ctx, b.repo.timeout)
 	defer cancel()
 	if client == nil {
-		origin, err := b.originURL(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		client, err = b.repo.openOrigin(ctx, origin, b.digest)
+		var err error
+		client, err = b.openSource(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -105,34 +126,32 @@ func (b *Blob) readOrigin(ctx context.Context, client RangeReader, start, end in
 	return data, client, err
 }
 
-// originURL runs only on a cache miss. A repository-specific preheat record
-// permits fallback for this original blob; generated metadata has no record.
-func (b *Blob) originURL(ctx context.Context) (string, error) {
-	if b.repository != "" {
-		raw, err := b.repo.get(ctx, "origin/"+b.repository+"/"+b.digest.String())
-		if err == nil {
-			switch string(raw) {
-			case "http", "https":
-				return string(raw) + "://" + b.repository, nil
-			}
-			return "", fmt.Errorf("invalid origin scheme for %s", b.repository)
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
-	}
-	if b.legacyOrigin != "" {
-		// A digest-only redirect alias has no registry path. Its stored origin is trusted.
+// The digest alone does not identify a turboOCI metadata blob versus a source layer.
+func (b *Blob) openSource(ctx context.Context) (RangeReader, error) {
+	if b.storedOrigin != "" {
+		// A registered digest-only redirect inherits its preheated source URL.
 		if b.repository == "" {
-			return b.legacyOrigin, nil
+			return b.repo.openOrigin(ctx, b.storedOrigin, b.digest)
 		}
-		u, err := url.Parse(b.legacyOrigin)
+		u, err := url.Parse(b.storedOrigin)
 		if err == nil {
-			named, err := ParseRepository(u.Host, strings.TrimPrefix(u.Path, "/"))
-			if err == nil && named.Name() == b.repository {
-				return b.legacyOrigin, nil
+			repo, err := ParseRepository(u.Host, strings.TrimPrefix(u.Path, "/"))
+			if err == nil && repo.Name() == b.repository {
+				return b.repo.openOrigin(ctx, b.storedOrigin, b.digest)
 			}
 		}
 	}
-	return "", fmt.Errorf("no preheated origin for %s in %s", b.digest, b.repository)
+	if b.repository == "" {
+		return nil, fs.ErrNotExist
+	}
+	raw, err := b.repo.get(ctx, "origin/"+b.repository+"/"+b.digest.String())
+	if err != nil {
+		return nil, err
+	}
+	switch scheme := string(raw); scheme {
+	case "http", "https":
+		return b.repo.openOrigin(ctx, scheme+"://"+b.repository, b.digest)
+	default:
+		return nil, fmt.Errorf("invalid origin scheme for %s", b.repository)
+	}
 }

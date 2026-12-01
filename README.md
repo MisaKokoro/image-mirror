@@ -29,11 +29,13 @@
 | `origin/<registry>/<repository>/<digest>` | 该仓库提供此原始 blob 的协议，纯文本 `http` 或 `https` |
 | `url/<sha256-digest>` | 可选。对使用稳定、唯一对象路径的存储重定向，取 `scheme://host/escaped-path` 的 SHA-256 作 key，value 为含 `digest` 和 `repository`（如 `docker.io/library/ubuntu`）的 JSON 对象，兼容旧的纯 digest 映射。查询串中的临时签名不参与寻址 |
 
-原始压缩层、config 和 turboOCI 元信息均按各自的 blob digest 分块。预热端为每个能够按 digest 提供相同原始字节的仓库写入独立的 `origin` 记录。源站凭证按代理进程的 Docker 凭证配置读取。转换生成的 blob 省略 `origin`。代理和预热端使用相同的 `--chunksize`。代理用启动参数计算块号（字节偏移除以块大小，向下取整）及块内偏移。`info.chunkSize` 如有记录，用于核对预热布局；与启动值冲突时，该 blob 请求返回 HTTP 503。调整参数时，先按新块大小准备对应数据，再切换代理。预热时先写数据、info 及 manifest，最后发布 ref。保留生成的元信息、ref、manifest、origin 及 blob info，只有可回源的层块适合淘汰。
+原始压缩层、config 和 turboOCI 元信息均按各自的 blob digest 分块。预热端为每个能够按 digest 提供相同原始字节的仓库写入独立的 `origin` 记录。源站凭证按代理进程的 Docker 凭证配置读取。原始层还可以在 `blob/<digest>/info` 中记录 `origin` 仓库 URL（如 `https://registry.example/team/app`）。当它与本次请求仓库一致时，缺块直接使用该 URL 回源，省去一次 Mooncake 查询。仓库级来源记录支持共享层及整个 blob 布局缺失时的回源。转换生成的 blob 省略这两种来源记录。代理和预热端使用相同的 `--chunksize`。代理用启动参数计算块号（字节偏移除以块大小，向下取整）及块内偏移。`info.chunkSize` 如有记录，用于核对预热布局；与启动值冲突时，该 blob 请求返回 HTTP 503。调整参数时，先按新块大小准备对应数据，再切换代理。预热时先写数据、info 及 manifest，最后发布 ref。保留生成的元信息、ref、manifest、origin 及 blob info，只有可回源的层块适合淘汰。
 
 Docker 客户端负责展开短名。在配置了 hosts.toml 的 Docker 28.5.2 上，`docker pull ubuntu:latest` 和 `docker pull docker.io/library/ubuntu:latest` 都向代理发出 `HEAD /v2/library/ubuntu/manifests/latest?ns=docker.io`。代理从 `ns` 读取源仓域名（含端口），从路径读取仓库名和 tag 或 digest。Registry V2 的 manifest 和 blob 请求缺少有效的唯一 `ns` 时返回 400。OverlayBD 的原始 registry URL 已含源仓地址，可直接解析。Docker Hub 的 `registry-1.docker.io` 和 `index.docker.io` 按同一源仓 `docker.io` 寻址。
 
-manifest 支持按 tag 或 digest 的 GET/HEAD。tag 缺失返回 404，供客户端向原 registry 拉取。Blob GET 支持完整内容或单一 HTTP byte range；HEAD 只读取 info。代理流式返回跨块请求，缺块时只向预热记录指定的源仓请求所需区间，校验 206、Content-Range 和实际长度。生成的元信息缺块会使本次读取失败，需要预热端恢复。
+manifest 支持按 tag 或 digest 的 GET/HEAD。tag 映射或 manifest 读取失败（含缺失、超时、内容损坏）统一返回 404 MANIFEST_UNKNOWN，由客户端 resolver 尝试原 registry。
+
+Blob GET 支持完整内容或单一 HTTP byte range。正常的 HEAD 只读取 info。原始层缺块时，代理向源仓读取缺失区间，校验 206、Content-Range 和长度，并将数据返回客户端。原始层的 info 也缺失时，通过保留的仓库来源记录定位源站，先 HEAD 获取长度，再按 Range 读取。turboOCI 元数据缺块时返回 503；若部分响应已经发出则中断传输。info 和来源记录都不存在时返回 404 BLOB_UNKNOWN。这两种元数据缺失情况都不访问源站。
 
 ## 构建与运行
 

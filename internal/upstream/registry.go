@@ -52,6 +52,24 @@ func Open(ctx context.Context, raw string, d digest.Digest) (catalog.RangeReader
 	return &originClient{endpoint, http.Client{Transport: rt}}, nil
 }
 
+func (o *originClient) Size(ctx context.Context) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, o.url, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentLength < 0 ||
+		(resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity") {
+		return 0, fmt.Errorf("cannot determine origin blob size (HTTP %d, length %d)", resp.StatusCode, resp.ContentLength)
+	}
+	return resp.ContentLength, nil
+}
+
 func (o *originClient) ReadRange(ctx context.Context, start, end, size int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", o.url, nil)
 	if err != nil {
