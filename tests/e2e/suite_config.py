@@ -13,7 +13,7 @@ STATE = ROOT / 'state'
 OPTIONS = ROOT / 'options.json'
 MAX_CHUNK_SIZE = 16 << 20
 DEFAULTS = dict(master='', metadata='', local_ip='127.0.0.1', mooncake_lib_dir='',
-                chunk_size=262144, timeout='10s',
+                chunk_size=262144, timeout='10s', docker_proxy='http://127.0.0.1:7890',
                 local_port_base=22401, mirror_listen_host='127.0.0.1', mirror_port=22408,
                 registry_listen_host='127.0.0.1', registry_port=22406, api_port=22407, device_tenant=58)
 
@@ -100,7 +100,7 @@ def environment(c):
     return env
 
 
-def generate(c):
+def generate(c, *, refresh_hosts=True):
     for name in ['config/client', 'logs', 'results', 'state', 'data/cache', 'data/gzipcache',
                  'data/docker', 'data/containerd', 'data/snapshotter', 'data/mooncake']:
         (ROOT/name).mkdir(parents=True, exist_ok=True)
@@ -109,11 +109,13 @@ def generate(c):
     save(CONFIG/'image-mirror.json', dict(master=master, metadata=metadata, local=c['local_ip'],
          listen=f"{c['mirror_listen_host']}:{c['mirror_port']}", timeout=c['timeout'], chunksize=c['chunk_size'],
          **{'origin-registries': 'http://' + source}))
-    hosts = CONFIG/'mirror-hosts'/str(c['registry_port'])/'certs.d'
+    hosts = CONFIG/'etc-docker'/'certs.d'
     entry = f'[host."{mirror}"]\n  capabilities = ["pull", "resolve"]\n'
     for name, text in [('_default', entry), (source, f'server = "http://{source}"\n'+entry)]:
         (hosts/name).mkdir(parents=True, exist_ok=True)
-        (hosts/name/'hosts.toml').write_text(text)
+        path = hosts/name/'hosts.toml'
+        if refresh_hosts or not path.exists():
+            path.write_text(text)
     if not (CONFIG/'credentials.json').exists():
         save(CONFIG/'credentials.json', {'auths': {}})
     save(CONFIG/'overlaybd.json', {
@@ -128,13 +130,19 @@ def generate(c):
         'root': str(ROOT/'data/snapshotter'), 'address': str(STATE/'snapshotter.sock'),
         'verbose': 'debug', 'rwMode': 'overlayfs', 'runtimeType': 'docker', 'autoRemoveDev': True,
         'tenant': c['device_tenant'], 'mirrorRegistry': [{'host': source, 'insecure': True}]})
-    save(CONFIG/'docker.json', {
+    docker = {
         'hosts': ['unix://'+str(STATE/'docker.sock')], 'data-root': str(ROOT/'data/docker'),
         'exec-root': str(STATE/'de'), 'pidfile': str(STATE/'docker.pid'),
         'containerd': str(STATE/'containerd.sock'), 'containerd-namespace': 'obd-portable',
         'containerd-plugins-namespace': 'obd-portable-plugins', 'features': {'containerd-snapshotter': True},
         'storage-driver': 'overlaybd', 'bridge': 'none', 'iptables': False, 'ip6tables': False,
-        'ip-forward': False, 'ip-masq': False, 'insecure-registries': [source], 'debug': True})
+        'ip-forward': False, 'ip-masq': False, 'insecure-registries': [source], 'debug': True}
+    if c['docker_proxy']:
+        bypass = dict.fromkeys(['localhost', '127.0.0.1', '::1', source,
+                                endpoint(c['mirror_listen_host'], c['mirror_port'])])
+        docker['proxies'] = {'http-proxy': c['docker_proxy'], 'https-proxy': c['docker_proxy'],
+                             'no-proxy': ','.join(bypass)}
+    save(CONFIG/'docker.json', docker)
     (CONFIG/'containerd.toml').write_text(f'''version = 2
 root = "{ROOT}/data/containerd"
 state = "{STATE}/containerd"

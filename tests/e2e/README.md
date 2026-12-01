@@ -1,6 +1,6 @@
 # image-mirror 联调
 
-在测试目录内执行 `./test.sh`。脚本管理独立的 Docker、containerd、registry、官方 OverlayBD 和 Go 代理。Docker 通过私有挂载命名空间中的 hosts.toml 访问代理，OverlayBD 通过 p2pConfig 向同一端口的 `/accelerator` 入口请求原始层数据。
+在测试目录内执行 `./test.sh`。脚本管理独立的 Docker、containerd、registry、官方 OverlayBD 和 Go 代理。启动期间，宿主机的 `/etc/docker` 通过 bind mount 指向本套件的 `config/etc-docker`。Docker 通过其中的 hosts.toml 访问镜像站，OverlayBD 通过 p2pConfig 向同一端口的 `/accelerator` 入口请求原始层数据。
 
 ## 使用
 
@@ -21,6 +21,14 @@
 ```sh
 ./test.sh docker run --rm --network none 127.0.0.1:22406/library/busybox:1.36.1 /bin/busybox sha256sum /bin/busybox
 ```
+
+测试 dockerd 通过 `http://127.0.0.1:7890` 访问公网，镜像站和本地 registry 直连。用原始短名可验证 manifest 未命中后 Docker 回退到 Docker Hub：
+
+```sh
+./test.sh docker pull busybox:1.36.1
+```
+
+运行期间，宿主机上的其他进程也会看到测试用的 `/etc/docker`。`./test.sh stop` 停止测试服务并解除本套件的 bind mount，宿主机原配置随即重新可见。
 
 `./test.sh init --chunksize 1MiB` 将共享块大小保存为 1 MiB。`start` 把该值传给 image-mirror，`seed` 用同一个值切块。比较同一镜像在不同块大小下的传输次数时，可在同一测试实例中按两种块大小分别预热。
 
@@ -65,10 +73,11 @@
 | `--chunksize`（兼容 `--chunk-size`） | 代理和预热端共享的块大小，默认 256 KiB。接受字节整数或 KiB、MiB 后缀，范围为 1 字节至 16 MiB |
 | `--mirror-listen-host`、`--mirror-port`、`--timeout` | image-mirror 监听地址、端口和单次读取超时 |
 | `--registry-listen-host`、`--registry-port` | 测试源仓监听地址与端口 |
+| `--docker-proxy` | 测试 dockerd 的公网代理，默认 `http://127.0.0.1:7890` |
 | `--api-port`、`--device-tenant` | 官方 TCMU 的本地服务端口与 snapshotter 设备 tenant |
 | `--master`、`--metadata`、`--local-ip`、`--mooncake-lib-dir` | 外部集群和 SDK 客户端配置 |
 | `--local-port-base` | 自建 Mooncake 使用的五个连续端口，默认从 22401 开始 |
 
-`init` 生成 `config/image-mirror.json`、客户端配置、测试源仓配置及 `config/mirror-hosts/<registry-port>/certs.d/` 下的 hosts.toml。`start` 按已保存的选项重新生成服务配置。`doctor` 检查组件、动态库和 dockerd 配置。`stop` 使用记录的 PID 和进程启动时间定位本目录的进程。验证输出位于 `results/`，组件日志位于 `logs/`。
+`init` 生成 `config/image-mirror.json`、客户端配置、测试源仓配置及 `config/etc-docker/certs.d/` 下的 hosts.toml。`start` 按已保存的选项重新生成服务配置，已有 hosts.toml 保留手动编辑。再次执行 init 会按参数重新生成默认和测试源仓的 hosts.toml。`doctor` 检查组件、动态库和 dockerd 配置。`stop` 使用记录的 PID 和进程启动时间定位本目录的进程。验证输出位于 `results/`，组件日志位于 `logs/`。
 
 脚本用于已准备好 ARM64 软件包和测试镜像的联调目录。bin/ 下需有 image-mirror、两套官方组件和包内运行时。预热脚本使用 Mooncake Python SDK 的 hard pin 和 upsert_from；可以安装对应版本的 wheel，也可使用验证机已有的 build-mooncake/mooncake-integration 扩展。本地 Mooncake 程序、SDK 及补充的 turboOCI gzip fixture 使用验证机父目录下的构建和数据。三个容器用例分别校验从源仓拉取的 BusyBox、预热的 turboOCI 镜像以及由源仓提供的原始 OCI 镜像。重复运行会复用 Docker 与 OverlayBD 本地缓存。

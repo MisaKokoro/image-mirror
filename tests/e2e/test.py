@@ -12,11 +12,13 @@ import sys
 import urllib.request
 
 from local_mooncake import start_cluster
+from suite_mount import bind, unbind
 from suite_process import pid, spawn, stop_service
 from suite_config import (BASE, CONFIG, OPTIONS, ROOT, STATE, add_chunksize, environment,
                           generate, mirror_url, registry, save, settings, validate)
 
-SERVICES = ('master', 'storage', 'mirror', 'mountns', 'registry', 'tcmu', 'snapshotter', 'containerd', 'docker')
+CLIENTS = ('registry', 'tcmu', 'snapshotter', 'containerd', 'docker')
+SERVICES = ('master', 'storage', 'mirror', *CLIENTS)
 LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -29,7 +31,7 @@ def ctr(args):
 
 
 def stopped():
-    running = [name for name in SERVICES if pid(name)]
+    running = [name for name in (*SERVICES, 'mountns') if pid(name)]
     if running:
         raise RuntimeError('已有本目录进程：'+', '.join(running)+'；可用 ./test.sh status 或 stop 管理')
 
@@ -56,7 +58,7 @@ def doctor(c):
     for path in required:
         if not os.access(ROOT/path, os.X_OK):
             raise ValueError(f'缺少可执行文件 {path}')
-    for tool in ('unshare', 'nsenter', 'mount', 'ldd'):
+    for tool in ('mount', 'umount', 'ldd'):
         if not shutil.which(tool):
             raise ValueError('缺少工具 '+tool)
     for name in ('image-mirror', 'overlaybd-tcmu'):
@@ -68,7 +70,7 @@ def doctor(c):
     print('组件、动态库和 dockerd 配置检查通过')
 
 
-def stop(c):
+def check_idle(c):
     env = environment(c)
     if pid('docker') and subprocess.check_output(docker(['ps','-q']), env=env).strip():
         raise RuntimeError('测试 Docker 仍有运行中的容器')
@@ -77,14 +79,40 @@ def stop(c):
     mountinfo = Path('/proc',str(pid('mountns') or os.getpid()),'mountinfo')
     if any(row.split()[4].startswith(str(ROOT/'data/snapshotter')+'/') for row in mountinfo.read_text().splitlines()):
         raise RuntimeError('测试 snapshotter 仍有挂载，请等待测试容器清理')
-    for name in reversed(SERVICES):
+
+
+def stop_clients():
+    for name in reversed(CLIENTS):
         stop_service(name)
+    # Also release the helper PID recorded by pre-bind versions of the suite.
+    stop_service('mountns')
+    unbind()
+
+
+def stop(c):
+    check_idle(c)
+    stop_clients()
+    for name in ('mirror', 'storage', 'master'):
+        stop_service(name)
+
+
+def start_clients(c, env):
+    bind()
+    spawn('registry',[ROOT/'bin/registry','serve',CONFIG/'registry.yml'],env,
+          lambda: http_ready('http://'+registry(c)+'/v2/'))
+    spawn('tcmu',[ROOT/'bin/overlaybd-tcmu',CONFIG/'overlaybd.json'],env,lambda: tcp_ready(c['api_port']))
+    spawn('snapshotter',[ROOT/'bin/overlaybd-snapshotter',CONFIG/'snapshotter.json'],env,
+          lambda: (STATE/'snapshotter.sock').is_socket())
+    spawn('containerd',[ROOT/'bin/containerd','--config',CONFIG/'containerd.toml'],env,
+          lambda: ready_command(ctr(['version']),env))
+    spawn('docker',[ROOT/'bin/dockerd','--config-file',CONFIG/'docker.json'],env,
+          lambda: ready_command(docker(['version']),env))
 
 
 def start(c):
     stopped()
     validate(c)
-    generate(c)
+    generate(c, refresh_hosts=False)
     doctor(c)
     for p in Path('/proc').glob('[0-9]*/comm'):
         try:
@@ -100,22 +128,10 @@ def start(c):
         flags = json.loads((CONFIG/'image-mirror.json').read_text())
         args = [str(item) for key, value in flags.items() for item in ('-'+key,value)]
         spawn('mirror',[ROOT/'bin/image-mirror',*args],env,lambda: http_ready(mirror_url(c)+'/v2/'))
-        mounts = CONFIG/'mirror-hosts'/str(c['registry_port'])
-        spawn('mountns',['unshare','--mount','--propagation','private','bash','-c',
-              'mount --bind "$1" /etc/docker && exec sleep infinity','--',mounts],
-              env,lambda: os.path.samefile(mounts,Path('/proc',str(pid('mountns')),'root/etc/docker')))
-        ns = ['nsenter','-t',str(pid('mountns')),'-m','--']
-        spawn('registry',[*ns,ROOT/'bin/registry','serve',CONFIG/'registry.yml'],env,
-              lambda: http_ready('http://'+registry(c)+'/v2/'))
-        spawn('tcmu',[*ns,ROOT/'bin/overlaybd-tcmu',CONFIG/'overlaybd.json'],env,lambda: tcp_ready(c['api_port']))
-        spawn('snapshotter',[*ns,ROOT/'bin/overlaybd-snapshotter',CONFIG/'snapshotter.json'],env,
-              lambda: (STATE/'snapshotter.sock').is_socket())
-        spawn('containerd',[*ns,ROOT/'bin/containerd','--config',CONFIG/'containerd.toml'],env,
-              lambda: ready_command(ctr(['version']),env))
-        spawn('docker',[*ns,ROOT/'bin/dockerd','--config-file',CONFIG/'docker.json'],env,
-              lambda: ready_command(docker(['version']),env))
+        start_clients(c, env)
     except BaseException:
-        for name in reversed(SERVICES):
+        stop_clients()
+        for name in ('mirror', 'storage', 'master'):
             stop_service(name)
         raise
     print('image-mirror', mirror_url(c), '  Docker socket', STATE/'docker.sock')
@@ -135,6 +151,7 @@ def main():
     for key,helptext in {
         'master':'外部 Mooncake master，host:port', 'metadata':'外部 metadata URL',
         'local_ip':'SDK 使用的本机 IP', 'mooncake_lib_dir':'SDK 动态库搜索路径，可用冒号分隔',
+        'docker_proxy':'测试 dockerd 的 HTTP/HTTPS 出站代理，默认 http://127.0.0.1:7890',
         'timeout':'image-mirror 单次读取超时，如 10s', 'mirror_listen_host':'代理监听 IPv4 地址',
         'mirror_port':'代理 HTTP 端口', 'registry_listen_host':'源仓监听 IPv4 地址',
         'registry_port':'源仓端口', 'api_port':'官方 TCMU 本地服务端口',
