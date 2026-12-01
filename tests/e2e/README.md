@@ -22,7 +22,7 @@
 ./test.sh docker run --rm --network none 127.0.0.1:22406/library/busybox:1.36.1 /bin/busybox sha256sum /bin/busybox
 ```
 
-`./test.sh init --chunksize 1MiB` 将共享块大小保存为 1 MiB。`start` 把该值传给 image-mirror，`seed` 用同一个值切块。比较同一镜像在不同块大小下的传输次数时，可在两个空的测试实例中分别预热。
+`./test.sh init --chunksize 1MiB` 将共享块大小保存为 1 MiB。`start` 把该值传给 image-mirror，`seed` 用同一个值切块。比较同一镜像在不同块大小下的传输次数时，可在同一测试实例中按两种块大小分别预热。
 
 ## 单独运行 Mooncake
 
@@ -54,7 +54,7 @@
 ./test.sh start
 ```
 
-`start` 在外部模式只连接配置的集群。本地模式另起专用的 master 和 storage。两种模式都由显式的 `seed` 命令写入测试数据。使用已有预热数据时可直接调用 `./test.sh docker pull`。验证自带 fixture 时使用独立测试集群，`seed` 会写入 BusyBox、turboOCI 元数据及原始层，特意保留一个空块用于回源测试。
+`start` 在外部模式只连接配置的集群。本地模式另起专用的 master 和 storage。两种模式都由显式的 `seed` 命令写入测试数据。使用已有预热数据时可直接调用 `./test.sh docker pull`。验证自带 fixture 时使用独立测试集群，`seed` 会写入 turboOCI 的 manifest、整块元数据及原始层分块，特意保留一个空块用于回源测试。
 
 ## 初始化与配置
 
@@ -71,4 +71,4 @@
 
 `init` 生成 `config/image-mirror.json`、客户端配置、测试源仓配置及 `config/mirror-hosts/<registry-port>/certs.d/` 下的 hosts.toml。`start` 按已保存的选项重新生成服务配置。`doctor` 检查组件、动态库和 dockerd 配置。`stop` 使用记录的 PID 和进程启动时间定位本目录的进程。验证输出位于 `results/`，组件日志位于 `logs/`。
 
-脚本用于已准备好 ARM64 软件包和测试镜像的联调目录。bin/ 下需有 image-mirror、两套官方组件和包内运行时；本地 Mooncake 程序、SDK 及补充的 turboOCI gzip fixture 使用验证机父目录下的构建和数据。三个容器用例分别校验 BusyBox、预热的 turboOCI 镜像以及由源仓提供的原始 OCI 镜像。重复运行会复用 Docker 与 OverlayBD 本地缓存。
+脚本用于已准备好 ARM64 软件包和测试镜像的联调目录。bin/ 下需有 image-mirror、两套官方组件和包内运行时。预热脚本使用 Mooncake Python SDK 的 hard pin 和 upsert_from；可以安装对应版本的 wheel，也可使用验证机已有的 build-mooncake/mooncake-integration 扩展。本地 Mooncake 程序、SDK 及补充的 turboOCI gzip fixture 使用验证机父目录下的构建和数据。三个容器用例分别校验从源仓拉取的 BusyBox、预热的 turboOCI 镜像以及由源仓提供的原始 OCI 镜像。重复运行会复用 Docker 与 OverlayBD 本地缓存。

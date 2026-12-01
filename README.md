@@ -10,7 +10,7 @@
 | --- | --- |
 | `internal/registryhttp` | 解析 Registry V2 和 OverlayBD 请求、处理 HTTP Range 与响应状态，管理已开始的响应流。 |
 | `internal/catalog` | 维护预热 key 和元数据格式，解析 tag、校验 manifest，按需拼接缓存和源站字节。 |
-| `internal/objectstore` | 定义只读对象接口和对象大小上限。缺失对象通过 `fs.ErrNotExist` 表示。 |
+| `internal/objectstore` | 定义只读对象接口和原始层块大小上限。缺失对象通过 `fs.ErrNotExist` 表示。 |
 | `internal/objectstore/mooncake` | 管理原生 SDK、注册缓冲区及其生命周期，实现对象读取。 |
 | `internal/upstream` | 打开源仓 blob，处理 registry 鉴权与 Range 响应校验。 |
 
@@ -24,18 +24,20 @@
 | --- | --- |
 | `ref/docker.io/library/ubuntu:latest` | 转换后的 manifest 或 image index 的 digest，纯文本，无换行 |
 | `manifest/<digest>` | manifest 或 index 的原始 JSON 字节，摘要必须与 key 相符 |
-| `blob/<digest>/info` | JSON，如 `{"size":1048577,"chunkSize":262144}` |
-| `blob/<digest>/chunks/<i>` | 第 i 块原始字节。块号从 0 开始，用十进制表示，尾块保留实际长度 |
-| `origin/<registry>/<repository>/<digest>` | 该仓库提供此原始 blob 的协议，纯文本 `http` 或 `https` |
-| `url/<sha256-digest>` | 可选。对使用稳定、唯一对象路径的存储重定向，取 `scheme://host/escaped-path` 的 SHA-256 作 key，value 为含 `digest` 和 `repository`（如 `docker.io/library/ubuntu`）的 JSON 对象，兼容旧的纯 digest 映射。查询串中的临时签名不参与寻址 |
+| `meta/<digest>` | config 或单个 turboOCI 压缩元数据包的完整原始字节 |
+| `blob/<digest>/info` | 原始层的总长度，例如 `{"size":1048577}`。允许新增 JSON 字段 |
+| `blob/<digest>/chunks/<B>/<i>` | 原始压缩层的第 i 块，B 是十进制字节数。块号从 0 开始，尾块保留实际长度 |
+| `url/<sha256-digest>` | 可选重定向映射。摘要输入为 `scheme://host/escaped-path`，value 如 `{"digest":"sha256:…","sourceRepositoryURL":"https://registry.example/team/app"}` |
 
-原始压缩层、config 和 turboOCI 元信息均按各自的 blob digest 分块。预热端为每个能够按 digest 提供相同原始字节的仓库写入独立的 `origin` 记录。源站凭证按代理进程的 Docker 凭证配置读取。原始层还可以在 `blob/<digest>/info` 中记录 `origin` 仓库 URL（如 `https://registry.example/team/app`）。当它与本次请求仓库一致时，缺块直接使用该 URL 回源，省去一次 Mooncake 查询。仓库级来源记录支持共享层及整个 blob 布局缺失时的回源。转换生成的 blob 省略这两种来源记录。代理和预热端使用相同的 `--chunksize`。代理用启动参数计算块号（字节偏移除以块大小，向下取整）及块内偏移。`info.chunkSize` 如有记录，用于核对预热布局；与启动值冲突时，该 blob 请求返回 HTTP 503。调整参数时，先按新块大小准备对应数据，再切换代理。预热时先写数据、info 及 manifest，最后发布 ref。保留生成的元信息、ref、manifest、origin 及 blob info，只有可回源的层块适合淘汰。
+预热端校验 manifest、config、元数据包和目标层的摘要，用 hard pin 保留 ref、manifest、meta 和 info，最后通过 upsert 发布 tag。索引及其子 manifest 分别存储。原始层按 `--chunksize` 切块，不同块大小的布局共享 info。元数据支持单对象超过 16 MiB，容量取决于集群分配器和 segment 的连续可用空间。Go 读取端按大对象长度临时注册接收缓冲区，代理同时传输一个完整 meta，HEAD 仅读取对象长度。
+
+同为 V1 的旧部署先预热新布局，再切换代理。迁移已存在的对象时确认 pin 状态，旧 info 的 `chunkSize` 和 `origin` 字段会被忽略。重定向记录原先只存 digest 或 digest 加 repository 的，仍能读取已缓存的块；需要回源时应补上含协议的 `sourceRepositoryURL`。旧块及 origin key 的回收由部署单独安排。
 
 Docker 客户端负责展开短名。在配置了 hosts.toml 的 Docker 28.5.2 上，`docker pull ubuntu:latest` 和 `docker pull docker.io/library/ubuntu:latest` 都向代理发出 `HEAD /v2/library/ubuntu/manifests/latest?ns=docker.io`。代理从 `ns` 读取源仓域名（含端口），从路径读取仓库名和 tag 或 digest。Registry V2 的 manifest 和 blob 请求缺少有效的唯一 `ns` 时返回 400。OverlayBD 的原始 registry URL 已含源仓地址，可直接解析。Docker Hub 的 `registry-1.docker.io` 和 `index.docker.io` 按同一源仓 `docker.io` 寻址。
 
 manifest 支持按 tag 或 digest 的 GET/HEAD。tag 映射或 manifest 读取失败（含缺失、超时、内容损坏）统一返回 404 MANIFEST_UNKNOWN，由客户端 resolver 尝试原 registry。
 
-Blob GET 支持完整内容或单一 HTTP byte range。正常的 HEAD 只读取 info。原始层缺块时，代理向源仓读取缺失区间，校验 206、Content-Range 和长度，并将数据返回客户端。原始层的 info 也缺失时，通过保留的仓库来源记录定位源站，先 HEAD 获取长度，再按 Range 读取。turboOCI 元数据缺块时返回 503；若部分响应已经发出则中断传输。info 和来源记录都不存在时返回 404 BLOB_UNKNOWN。这两种元数据缺失情况都不访问源站。
+Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UNKNOWN，存储异常或摘要损坏返回 503。OverlayBD 的原始层入口解析内嵌 URL，以 info 的 size 生成带数字总长的 Content-Range，按块读取所需区间。缺块时从请求指定的可信源仓取缺失字节；缺 info 时先向源仓 HEAD 获取总长，再读取仍在缓存的块。回源响应必须是长度和区间均正确的 206。返回部分数据后出错会中断传输。
 
 ## 构建与运行
 
@@ -49,10 +51,13 @@ export CGO_LDFLAGS="-L$sdk_root/build-mooncake/mooncake-store/src/shared"
 export LD_LIBRARY_PATH="$sdk_root/build-mooncake/mooncake-store/src/shared:$sdk_root/build-mooncake/mooncake-common:$sdk_root/deps/mooncake/root/usr/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 go build -tags mooncake -o image-mirror .
 ./image-mirror -listen "$MIRROR_LISTEN" -master "$MOONCAKE_MASTER" \
-  -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP" --chunksize 256KiB
+  -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP" --chunksize 256KiB \
+  --origin-registries https://registry-1.docker.io,https://docker.io
 ```
 
 `--chunksize` 默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
+
+`--origin-registries` 列出允许回源的协议和主机（含端口），默认留空时仅服务缓存命中。测试套件自动加入本机 registry。代理只向允许的源仓使用进程的 Docker 凭证。
 
 `-local` 是 SDK 客户端可达的本机地址。`-listen` 默认为 `127.0.0.1:5000`。普通协议测试可直接执行 `go test -race ./...`。
 

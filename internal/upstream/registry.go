@@ -22,6 +22,27 @@ type originClient struct {
 	client http.Client
 }
 
+// AllowedOrigins restricts registry access before resolving credentials or doing I/O.
+func AllowedOrigins(list string) (catalog.OpenOrigin, error) {
+	allowed := make(map[string]bool)
+	if list != "" {
+		for _, entry := range strings.Split(list, ",") {
+			u, err := url.Parse(strings.TrimSpace(entry))
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+				return nil, fmt.Errorf("invalid origin registry %q", entry)
+			}
+			allowed[u.Scheme+"://"+strings.ToLower(u.Host)] = true
+		}
+	}
+	return func(ctx context.Context, raw string, d digest.Digest) (catalog.RangeReader, error) {
+		u, err := url.Parse(raw)
+		if err != nil || !allowed[u.Scheme+"://"+strings.ToLower(u.Host)] {
+			return nil, fmt.Errorf("origin registry is not configured")
+		}
+		return Open(ctx, raw, d)
+	}, nil
+}
+
 func Open(ctx context.Context, raw string, d digest.Digest) (catalog.RangeReader, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {

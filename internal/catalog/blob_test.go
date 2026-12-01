@@ -39,13 +39,11 @@ func TestBlobReadBoundaries(t *testing.T) {
 		}
 		keys = append(keys, key)
 		switch key {
-		case "image-mirror/v1/origin/registry.example/team/repo/" + d.String():
-			return []byte("https"), nil
 		case root + "info":
 			return []byte(`{"size":10}`), nil
-		case root + "chunks/0":
+		case root + "chunks/4/0":
 			return []byte("abcd"), nil
-		case root + "chunks/1", root + "chunks/2":
+		case root + "chunks/4/1", root + "chunks/4/2":
 			return nil, fs.ErrNotExist
 		default:
 			t.Fatalf("unexpected key %q", key)
@@ -68,7 +66,7 @@ func TestBlobReadBoundaries(t *testing.T) {
 		}), nil
 	}
 	repo := catalog.New(store, 4, time.Second, open)
-	blob, err := repo.OpenBlob(t.Context(), d, "registry.example/team/repo")
+	blob, err := repo.OpenBlob(t.Context(), d, "https://registry.example/team/repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +76,7 @@ func TestBlobReadBoundaries(t *testing.T) {
 		}
 		break
 	}
-	if opens != 0 || !slices.Equal(keys, []string{root + "info", root + "chunks/0"}) {
+	if opens != 0 || !slices.Equal(keys, []string{root + "info", root + "chunks/4/0"}) {
 		t.Fatal("read past consumer stop", opens, keys)
 	}
 	var result strings.Builder
@@ -105,3 +103,5 @@ func TestBlobReadBoundaries(t *testing.T) {
 	}
 	t.Fatal("missing cancellation error")
 }
+
+func (f readObject) Size(context.Context, string) (int64, error) { panic("unexpected size query") }

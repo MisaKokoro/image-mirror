@@ -16,15 +16,12 @@ func (h *Handler) blob(w http.ResponseWriter, r *http.Request, d digest.Digest, 
 		readError(w, r, err, "BLOB_UNKNOWN")
 		return
 	}
-	rangeHeader := strings.Join(r.Header.Values("Range"), ",")
-	span, err := parseRange(rangeHeader, blob.Size())
-	if err != nil {
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", blob.Size()))
-		fail(w, r, http.StatusRequestedRangeNotSatisfiable, "RANGE_INVALID")
+	span, partial, ok := requestedSpan(w, r, blob.Size())
+	if !ok {
 		return
 	}
 	if r.Method == http.MethodHead || span.start == span.end {
-		writeBlobHeaders(w, d, span, blob.Size(), rangeHeader != "")
+		writeBlobHeaders(w, d, span, blob.Size(), partial)
 		return
 	}
 
@@ -40,7 +37,7 @@ func (h *Handler) blob(w http.ResponseWriter, r *http.Request, d digest.Digest, 
 			return
 		}
 		if pos == span.start {
-			writeBlobHeaders(w, d, span, blob.Size(), rangeHeader != "")
+			writeBlobHeaders(w, d, span, blob.Size(), partial)
 		}
 		if _, err := w.Write(chunk); err != nil {
 			return
@@ -60,4 +57,45 @@ func writeBlobHeaders(w http.ResponseWriter, d digest.Digest, span interval, siz
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func requestedSpan(w http.ResponseWriter, r *http.Request, size int64) (interval, bool, bool) {
+	header := strings.Join(r.Header.Values("Range"), ",")
+	span, err := parseRange(header, size)
+	if err != nil {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+		fail(w, r, http.StatusRequestedRangeNotSatisfiable, "RANGE_INVALID")
+	}
+	return span, header != "", err == nil
+}
+
+func (h *Handler) metadata(w http.ResponseWriter, r *http.Request, d digest.Digest) {
+	var data []byte
+	var size int64
+	var err error
+	if r.Method == http.MethodHead {
+		size, err = h.repo.MetadataSize(r.Context(), d)
+	} else {
+		// Bound resident full objects, including while writing to a slow client.
+		select {
+		case h.metaSlot <- struct{}{}:
+			defer func() { <-h.metaSlot }()
+		case <-r.Context().Done():
+			return
+		}
+		data, err = h.repo.Metadata(r.Context(), d)
+		size = int64(len(data))
+	}
+	if err != nil {
+		readError(w, r, err, "BLOB_UNKNOWN")
+		return
+	}
+	span, partial, ok := requestedSpan(w, r, size)
+	if !ok {
+		return
+	}
+	writeBlobHeaders(w, d, span, size, partial)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(data[span.start:span.end])
+	}
 }

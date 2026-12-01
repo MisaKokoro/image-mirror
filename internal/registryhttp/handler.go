@@ -11,11 +11,12 @@ import (
 )
 
 type Handler struct {
-	repo *catalog.Repository
+	repo     *catalog.Repository
+	metaSlot chan struct{}
 }
 
 func New(repo *catalog.Repository) *Handler {
-	return &Handler{repo: repo}
+	return &Handler{repo: repo, metaSlot: make(chan struct{}, 1)}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +49,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 400, "NAME_INVALID")
 		return
 	}
-	h.serveRegistry(w, r, namespaces[0], r.URL.Path, false)
+	h.serveRegistry(w, r, namespaces[0], r.URL.Path, "")
 }
 
 func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner string) {
@@ -58,7 +59,7 @@ func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner
 		return
 	}
 	if strings.HasPrefix(u.Path, "/v2/") {
-		h.serveRegistry(w, r, u.Host, u.Path, true)
+		h.serveRegistry(w, r, u.Host, u.Path, u.Scheme)
 		return
 	}
 	d, repository, err := h.repo.ResolveBlobURL(r.Context(), u.Scheme+"://"+u.Host+u.EscapedPath())
@@ -69,7 +70,7 @@ func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner
 	h.blob(w, r, d, repository)
 }
 
-func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path string, blobOnly bool) {
+func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path string, scheme string) {
 	rest, ok := strings.CutPrefix(path, "/v2/")
 	if !ok {
 		fail(w, r, 404, "NAME_UNKNOWN")
@@ -77,7 +78,7 @@ func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path
 	}
 	repoAndKind, ref, ok := cutLast(rest)
 	repo, kind, hasRepo := cutLast(repoAndKind)
-	if !ok || !hasRepo || (kind != "manifests" && kind != "blobs") || (blobOnly && kind != "blobs") {
+	if !ok || !hasRepo || (kind != "manifests" && kind != "blobs") || (scheme != "" && kind != "blobs") {
 		fail(w, r, 404, "NAME_UNKNOWN")
 		return
 	}
@@ -92,7 +93,11 @@ func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path
 			fail(w, r, 400, "DIGEST_INVALID")
 			return
 		}
-		h.blob(w, r, d, named.Name())
+		if scheme == "" {
+			h.metadata(w, r, d)
+		} else {
+			h.blob(w, r, d, scheme+"://"+ns+"/"+repo)
+		}
 		return
 	}
 	h.manifest(w, r, named, ref)

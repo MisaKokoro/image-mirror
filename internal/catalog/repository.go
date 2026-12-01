@@ -87,8 +87,8 @@ func (r *Repository) ResolveBlobURL(ctx context.Context, stableURL string) (dige
 		return d, "", nil
 	}
 	var alias struct {
-		Digest     digest.Digest
-		Repository string
+		Digest              digest.Digest
+		SourceRepositoryURL string
 	}
 	if err := json.Unmarshal(raw, &alias); err != nil {
 		return "", "", err
@@ -96,12 +96,9 @@ func (r *Repository) ResolveBlobURL(ctx context.Context, stableURL string) (dige
 	if err := alias.Digest.Validate(); err != nil {
 		return "", "", err
 	}
-	host, path, _ := strings.Cut(alias.Repository, "/")
-	repo, err := ParseRepository(host, path)
-	if err != nil {
-		return "", "", err
-	}
-	return alias.Digest, repo.Name(), nil
+	// Legacy digest-only and digest+repository records support cache hits.
+	// Origin.Open validates the explicit source URL before making any request.
+	return alias.Digest, alias.SourceRepositoryURL, nil
 }
 
 type Manifest struct {
@@ -131,4 +128,18 @@ func (r *Repository) Manifest(ctx context.Context, d digest.Digest) (Manifest, e
 		}
 	}
 	return Manifest{Data: raw, MediaType: header.MediaType}, nil
+}
+
+func (r *Repository) MetadataSize(ctx context.Context, d digest.Digest) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	return r.store.Size(ctx, LayoutRoot+"meta/"+d.String())
+}
+
+func (r *Repository) Metadata(ctx context.Context, d digest.Digest) ([]byte, error) {
+	raw, err := r.get(ctx, "meta/"+d.String())
+	if err == nil && d.Algorithm().FromBytes(raw) != d {
+		return nil, fmt.Errorf("metadata %s digest mismatch", d)
+	}
+	return raw, err
 }

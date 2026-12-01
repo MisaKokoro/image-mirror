@@ -32,6 +32,11 @@ func (s objects) Get(_ context.Context, k string) ([]byte, error) {
 	return b, nil
 }
 
+func (s objects) Size(ctx context.Context, key string) (int64, error) {
+	b, err := s.Get(ctx, key)
+	return int64(len(b)), err
+}
+
 func newMirror(s objects, timeout time.Duration) http.Handler {
 	return registryhttp.New(catalog.New(s, 4, timeout, upstream.Open))
 }
@@ -87,6 +92,7 @@ func TestManifest(t *testing.T) {
 type failedStore struct{}
 
 func (failedStore) Get(context.Context, string) ([]byte, error) { return nil, context.DeadlineExceeded }
+func (failedStore) Size(context.Context, string) (int64, error) { return 0, context.DeadlineExceeded }
 func TestManifestStoreFailure(t *testing.T) {
 	m := registryhttp.New(catalog.New(failedStore{}, 4, time.Second, nil))
 	for _, ref := range []string{"latest", digest.FromString("manifest").String()} {
@@ -102,7 +108,8 @@ func TestManifestStoreFailure(t *testing.T) {
 func TestBlobRanges(t *testing.T) {
 	d := digest.FromString("0123456789").String()
 	root := "blob/" + d + "/"
-	s := objects{root + "info": []byte(`{"size":10,"chunkSize":4}`), root + "chunks/0": []byte("0123"), root + "chunks/1": []byte("4567"), root + "chunks/2": []byte("89")}
+	s := objects{root + "info": []byte(`{"size":10,"chunkSize":4}`), root + "chunks/4/0": []byte("0123"), root + "chunks/4/1": []byte("4567"), root + "chunks/4/2": []byte("89")}
+	s["meta/"+d] = []byte("0123456789")
 	m := newMirror(s, time.Second)
 	alias := "https://storage.example/opaque%20file"
 	s["url/"+digest.FromString(alias).String()] = []byte(d)
@@ -126,11 +133,12 @@ func TestBlobRanges(t *testing.T) {
 			t.Fatal(w)
 		}
 	}
-	delete(s, root+"chunks/2")
+	delete(s, root+"chunks/4/2")
 	if w := request(m, "HEAD", path, ""); w.Code != 200 || w.Body.Len() != 0 || w.Header().Get("Content-Length") != "10" {
 		t.Fatal(w)
 	}
-	if w := request(m, "GET", path, "bytes=8-9"); w.Code != 503 {
+	delete(s, "meta/"+d)
+	if w := request(m, "GET", path, "bytes=8-9"); w.Code != 404 {
 		t.Fatal("missing generated metadata", w)
 	}
 }
@@ -154,13 +162,13 @@ func TestMixedOrigin(t *testing.T) {
 	}))
 	defer origin.Close()
 	root := "blob/" + d + "/"
-	s := objects{root + "info": []byte(fmt.Sprintf(`{"size":10,"chunkSize":4,"origin":"%s/team/demo"}`, origin.URL)), root + "chunks/0": []byte("0123"), root + "chunks/2": []byte("89")}
+	s := objects{root + "info": []byte(fmt.Sprintf(`{"size":10,"chunkSize":4,"origin":"%s/team/demo"}`, origin.URL)), root + "chunks/4/0": []byte("0123"), root + "chunks/4/2": []byte("89")}
 	m := newMirror(s, 3*time.Second)
 	w := request(m, "GET", "/"+origin.URL+path, "bytes=2-8")
 	if w.Code != 206 || w.Body.String() != "2345678" || fmt.Sprint(requests) != "[bytes=4-7]" {
 		t.Fatalf("response=%v body=%s upstream=%v", w.Code, w.Body, requests)
 	}
-	if _, ok := s[root+"chunks/1"]; ok {
+	if _, ok := s[root+"chunks/4/1"]; ok {
 		t.Fatal("unexpected write back")
 	}
 }
@@ -168,10 +176,10 @@ func TestMixedOrigin(t *testing.T) {
 func TestTruncatedStream(t *testing.T) {
 	d := digest.FromString("abcdefgh").String()
 	root := "blob/" + d + "/"
-	m := newMirror(objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/0": []byte("abcd")}, time.Second)
+	m := registryhttp.New(catalog.New(objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/4/0": []byte("abcd")}, 4, time.Second, nil))
 	srv := httptest.NewServer(m)
 	defer srv.Close()
-	resp, err := srv.Client().Get(srv.URL + "/v2/library/demo/blobs/" + d + "?ns=docker.io")
+	resp, err := srv.Client().Get(srv.URL + "/https://docker.io/v2/library/demo/blobs/" + d)
 	if err == nil {
 		defer resp.Body.Close()
 		_, err = io.ReadAll(resp.Body)
@@ -197,11 +205,10 @@ func TestSharedBlobUsesRequestRepository(t *testing.T) {
 			http.ServeContent(w, r, "blob", time.Time{}, strings.NewReader(data))
 		}))
 		defer origin.Close()
-		host := strings.TrimPrefix(origin.URL, "http://")
-		s["origin/"+host+"/team/demo/"+d] = []byte("http")
+
 		alias := fmt.Sprintf("https://cdn.example/object%d", i)
-		s["url/"+digest.FromString(alias).String()] = []byte(fmt.Sprintf(`{"digest":%q,"repository":%q}`, d, host+"/team/demo"))
-		for _, target := range []string{path + "?ns=" + host, "/" + alias} {
+		s["url/"+digest.FromString(alias).String()] = []byte(fmt.Sprintf(`{"digest":%q,"sourceRepositoryURL":%q}`, d, origin.URL+"/team/demo"))
+		for _, target := range []string{"/" + origin.URL + path, "/" + alias} {
 			w := request(m, "GET", target, "bytes=1-2")
 			if w.Code != 206 || w.Body.String() != "bc" {
 				t.Fatal(target, w)
@@ -216,17 +223,19 @@ func TestSharedBlobUsesRequestRepository(t *testing.T) {
 			}
 		}
 	}
-	if w := request(m, "GET", path+"?ns=unknown.example", "bytes=1-2"); w.Code != 503 {
+	if w := request(m, "GET", path+"?ns=unknown.example", "bytes=1-2"); w.Code != 404 {
 		t.Fatal(w)
 	}
 }
 
-func TestBlobLayoutMismatch(t *testing.T) {
+func TestIndependentChunkLayouts(t *testing.T) {
 	d := digest.FromString("0123456789").String()
 	root := "blob/" + d + "/"
 	s := objects{root + "info": []byte(`{"size":10,"chunkSize":8}`)}
-	w := request(newMirror(s, time.Second), "GET", "/v2/library/demo/blobs/"+d+"?ns=docker.io", "bytes=4-6")
-	if w.Code != http.StatusServiceUnavailable {
+	s[root+"chunks/4/1"] = []byte("4567")
+	s[root+"chunks/8/1"] = []byte("89")
+	w := request(newMirror(s, time.Second), "GET", "/https://docker.io/v2/library/demo/blobs/"+d, "bytes=4-6")
+	if w.Code != 206 || w.Body.String() != "456" {
 		t.Fatal(w.Code, w.Body)
 	}
 }
@@ -244,8 +253,7 @@ func TestMissingBlobLayout(t *testing.T) {
 		http.ServeContent(w, r, "blob", time.Time{}, strings.NewReader(data))
 	}))
 	defer origin.Close()
-	host := strings.TrimPrefix(origin.URL, "http://")
-	s := objects{"origin/" + host + "/team/demo/" + d: []byte("http")}
+	s := objects{}
 	m := newMirror(s, time.Second)
 	target := "/" + origin.URL + path
 	w := request(m, "GET", target, "bytes=-4")
@@ -254,15 +262,30 @@ func TestMissingBlobLayout(t *testing.T) {
 		t.Fatal(w, requests)
 	}
 	requests = nil
-	delete(s, "origin/"+host+"/team/demo/"+d)
-	if w := request(m, "GET", target, "bytes=0-3"); w.Code != 404 {
-		t.Fatal(w)
-	}
-	s["blob/"+d+"/info"] = []byte(`{"size":10,"chunkSize":4}`)
-	if w := request(m, "GET", target, "bytes=0-3"); w.Code != 503 {
+	if w := request(m, "GET", path+"?ns="+strings.TrimPrefix(origin.URL, "http://"), "bytes=0-3"); w.Code != 404 {
 		t.Fatal(w)
 	}
 	if len(requests) != 0 {
 		t.Fatal("metadata miss contacted registry", requests)
+	}
+}
+
+type sizeOnly struct{ objects }
+
+func (s sizeOnly) Get(context.Context, string) ([]byte, error) {
+	panic("HEAD must not transfer the metadata object")
+}
+
+func TestMetadataHeadAndIntegrity(t *testing.T) {
+	d := digest.FromString("config").String()
+	path := "/v2/team/demo/blobs/" + d + "?ns=registry.example"
+	s := objects{"meta/" + d: []byte("config")}
+	head := registryhttp.New(catalog.New(sizeOnly{s}, 4, time.Second, nil))
+	if w := request(head, "HEAD", path, ""); w.Code != 200 || w.Header().Get("Content-Length") != "6" || w.Body.Len() != 0 {
+		t.Fatal(w)
+	}
+	s["meta/"+d] = []byte("broken")
+	if w := request(newMirror(s, time.Second), "GET", path, ""); w.Code != 503 {
+		t.Fatal("served corrupt metadata", w)
 	}
 }

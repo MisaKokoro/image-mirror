@@ -15,7 +15,7 @@ def checkRange():
  cases=[]
  boundary = cfg['chunk_size']
  last = len(raw) - 1
- spans = [(0, min(9, last))]
+ spans = [(0, 0), (0, min(9, last))]
  if boundary <= last:
   spans.extend([(boundary, min(boundary+255, last)), (max(0, boundary-4), min(boundary+5, last))])
  for start,end in spans:

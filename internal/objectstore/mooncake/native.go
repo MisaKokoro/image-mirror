@@ -22,14 +22,16 @@ import (
 )
 
 type readResult struct {
+	size int64
 	data []byte
 	err  error
 }
 
 type readOp struct {
-	ctx   context.Context
-	key   string
-	reply chan readResult
+	ctx      context.Context
+	key      string
+	sizeOnly bool
+	reply    chan readResult
 }
 
 type nativeStore struct {
@@ -70,13 +72,13 @@ func (s *nativeStore) run(cfg Config, ready chan<- error) {
 		ready <- fmt.Errorf("Mooncake setup: %d", rc)
 		return
 	}
-	buf := C.malloc(objectstore.MaxObjectSize)
+	buf := C.malloc(objectstore.MaxChunkSize)
 	if buf == nil {
 		ready <- errors.New("Mooncake read buffer allocation failed")
 		return
 	}
 	defer C.free(buf)
-	if rc := C.mooncake_store_register_buffer(h, buf, objectstore.MaxObjectSize); rc != 0 {
+	if rc := C.mooncake_store_register_buffer(h, buf, objectstore.MaxChunkSize); rc != 0 {
 		ready <- fmt.Errorf("Mooncake buffer registration: %d", rc)
 		return
 	}
@@ -92,8 +94,7 @@ func (s *nativeStore) run(cfg Config, ready chan<- error) {
 				op.reply <- readResult{err: err}
 				continue
 			}
-			b, err := readObject(h, buf, op.key)
-			op.reply <- readResult{b, err}
+			op.reply <- readObject(h, buf, op)
 		}
 	}
 }
@@ -101,40 +102,69 @@ func (s *nativeStore) run(cfg Config, ready chan<- error) {
 // OBJECT_NOT_FOUND in the Mooncake SDK.
 const objectNotFound = -704
 
-func readObject(h C.mooncake_store_t, buf unsafe.Pointer, key string) ([]byte, error) {
-	k := C.CString(key)
+func readObject(h C.mooncake_store_t, buf unsafe.Pointer, op readOp) readResult {
+	k := C.CString(op.key)
 	defer C.free(unsafe.Pointer(k))
 	n := C.mooncake_store_get_size(h, k)
 	if n == objectNotFound {
-		return nil, fs.ErrNotExist
+		return readResult{err: fs.ErrNotExist}
 	}
-	if n <= 0 || n > objectstore.MaxObjectSize {
-		return nil, fmt.Errorf("Mooncake object size: %d", n)
+	if n < 0 {
+		return readResult{err: fmt.Errorf("Mooncake get_size: %d", n)}
+	}
+	result := readResult{size: int64(n)}
+	if op.sizeOnly || n == 0 {
+		return result
+	}
+	if uint64(n) > uint64(^uint(0)>>1) {
+		return readResult{err: errors.New("object exceeds addressable memory")}
+	}
+	if n > objectstore.MaxChunkSize {
+		buf = C.malloc(C.size_t(n))
+		if buf == nil {
+			return readResult{err: fmt.Errorf("allocate %d byte read buffer", n)}
+		}
+		defer C.free(buf)
+		if rc := C.mooncake_store_register_buffer(h, buf, C.size_t(n)); rc != 0 {
+			return readResult{err: fmt.Errorf("register %d byte read buffer: %d", n, rc)}
+		}
+		defer C.mooncake_store_unregister_buffer(h, buf)
 	}
 	got := C.mooncake_store_get_into(h, k, buf, C.size_t(n))
 	if got == objectNotFound {
-		return nil, fs.ErrNotExist
+		return readResult{err: fs.ErrNotExist}
 	}
 	if got != n {
-		return nil, fmt.Errorf("Mooncake read returned %d, expected %d", got, n)
+		return readResult{err: fmt.Errorf("Mooncake read returned %d, expected %d", got, n)}
 	}
-	return C.GoBytes(buf, C.int(n)), nil
+	result.data = append([]byte(nil), unsafe.Slice((*byte)(buf), int(n))...)
+	return result
+}
+
+func (s *nativeStore) Size(ctx context.Context, key string) (int64, error) {
+	result := s.read(ctx, key, true)
+	return result.size, result.err
 }
 
 func (s *nativeStore) Get(ctx context.Context, key string) ([]byte, error) {
-	op := readOp{ctx, key, make(chan readResult, 1)}
+	result := s.read(ctx, key, false)
+	return result.data, result.err
+}
+
+func (s *nativeStore) read(ctx context.Context, key string, sizeOnly bool) readResult {
+	op := readOp{ctx: ctx, key: key, sizeOnly: sizeOnly, reply: make(chan readResult, 1)}
 	select {
 	case <-s.done:
-		return nil, fs.ErrClosed
+		return readResult{err: fs.ErrClosed}
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return readResult{err: ctx.Err()}
 	case s.reads <- op:
 	}
 	select {
 	case r := <-op.reply:
-		return r.data, r.err
+		return r
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return readResult{err: ctx.Err()}
 	}
 }
 

@@ -39,7 +39,7 @@ func parseChunkSize(value string) (int64, error) {
 		units, number = 1<<20, strings.TrimSuffix(number, "mib")
 	}
 	n, err := strconv.ParseUint(number, 10, 64)
-	if err != nil || n == 0 || n > uint64(objectstore.MaxObjectSize/units) {
+	if err != nil || n == 0 || n > uint64(objectstore.MaxChunkSize/units) {
 		return 0, fmt.Errorf("invalid --chunksize %q: expected 1 byte to 16 MiB", value)
 	}
 	return int64(n) * units, nil
@@ -52,7 +52,12 @@ func run(ctx context.Context) error {
 	local := flag.String("local", "", "Mooncake client network address")
 	timeout := flag.Duration("timeout", 10*time.Second, "timeout per storage read or upstream range")
 	chunk := flag.String("chunksize", "256KiB", "blob chunk size shared with the preheater (bytes, KiB or MiB)")
+	origins := flag.String("origin-registries", "", "trusted registry origins for layer fallback (comma-separated scheme://host[:port])")
 	flag.Parse()
+	openOrigin, err := upstream.AllowedOrigins(*origins)
+	if err != nil {
+		return err
+	}
 	chunkSize, err := parseChunkSize(*chunk)
 	if err != nil {
 		return err
@@ -66,7 +71,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer s.Close()
-	repo := catalog.New(s, chunkSize, *timeout, upstream.Open)
+	repo := catalog.New(s, chunkSize, *timeout, openOrigin)
 	handler := registryhttp.New(repo)
 	server := http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	log.Printf("serving image mirror on %s (chunksize=%d bytes)", *listen, chunkSize)

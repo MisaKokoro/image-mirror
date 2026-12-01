@@ -43,3 +43,20 @@ func TestRejectInvalidRangeResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginAllowlist(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer server.Close()
+	open, err := upstream.AllowedOrigins(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"https" + server.URL[4:] + "/team/repo", server.URL + ".example/team/repo", "https://registry.example/team/repo"} {
+		if _, err := open(t.Context(), raw, digest.FromString("layer")); err == nil {
+			t.Fatal("allowed unconfigured origin", raw)
+		}
+	}
+	if _, err := open(t.Context(), server.URL+"/team/repo", digest.FromString("layer")); err != nil {
+		t.Fatal(err)
+	}
+}
