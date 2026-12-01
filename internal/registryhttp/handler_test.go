@@ -114,7 +114,14 @@ func TestBlobRanges(t *testing.T) {
 	alias := "https://storage.example/opaque%20file"
 	s["url/"+digest.FromString(alias).String()] = []byte(d)
 	path := "/v2/library/ubuntu/blobs/" + d
-	for _, path := range []string{path + "?ns=docker.io", "/https://registry-1.docker.io" + path, "/accelerator/https://registry-1.docker.io" + path, "/accelerator/" + alias + "?signature=temporary", "/" + alias + "?signature=temporary"} {
+	for _, oldPath := range []string{"/http://registry.example" + path, "/https://registry-1.docker.io" + path, "/" + alias + "?signature=temporary"} {
+		for _, method := range []string{"GET", "HEAD"} {
+			if w := request(m, method, oldPath, "bytes=0-0"); w.Code != http.StatusNotFound {
+				t.Fatalf("%s %s: got %d, want 404", method, oldPath, w.Code)
+			}
+		}
+	}
+	for _, path := range []string{path + "?ns=docker.io", "/accelerator/https://registry-1.docker.io" + path, "/accelerator/" + alias + "?signature=temporary"} {
 		for _, tc := range []struct {
 			span, body, cr string
 			code           int
@@ -179,7 +186,7 @@ func TestTruncatedStream(t *testing.T) {
 	m := registryhttp.New(catalog.New(objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/4/0": []byte("abcd")}, 4, time.Second, nil))
 	srv := httptest.NewServer(m)
 	defer srv.Close()
-	resp, err := srv.Client().Get(srv.URL + "/https://docker.io/v2/library/demo/blobs/" + d)
+	resp, err := srv.Client().Get(srv.URL + "/accelerator/https://docker.io/v2/library/demo/blobs/" + d)
 	if err == nil {
 		defer resp.Body.Close()
 		_, err = io.ReadAll(resp.Body)
@@ -208,7 +215,7 @@ func TestSharedBlobUsesRequestRepository(t *testing.T) {
 
 		alias := fmt.Sprintf("https://cdn.example/object%d", i)
 		s["url/"+digest.FromString(alias).String()] = []byte(fmt.Sprintf(`{"digest":%q,"sourceRepositoryURL":%q}`, d, origin.URL+"/team/demo"))
-		for _, target := range []string{"/" + origin.URL + path, "/" + alias} {
+		for _, target := range []string{"/accelerator/" + origin.URL + path, "/accelerator/" + alias} {
 			w := request(m, "GET", target, "bytes=1-2")
 			if w.Code != 206 || w.Body.String() != "bc" {
 				t.Fatal(target, w)
@@ -234,7 +241,7 @@ func TestIndependentChunkLayouts(t *testing.T) {
 	s := objects{root + "info": []byte(`{"size":10,"chunkSize":8}`)}
 	s[root+"chunks/4/1"] = []byte("4567")
 	s[root+"chunks/8/1"] = []byte("89")
-	w := request(newMirror(s, time.Second), "GET", "/https://docker.io/v2/library/demo/blobs/"+d, "bytes=4-6")
+	w := request(newMirror(s, time.Second), "GET", "/accelerator/https://docker.io/v2/library/demo/blobs/"+d, "bytes=4-6")
 	if w.Code != 206 || w.Body.String() != "456" {
 		t.Fatal(w.Code, w.Body)
 	}
@@ -255,7 +262,7 @@ func TestMissingBlobLayout(t *testing.T) {
 	defer origin.Close()
 	s := objects{}
 	m := newMirror(s, time.Second)
-	target := "/" + origin.URL + path
+	target := "/accelerator/" + origin.URL + path
 	w := request(m, "GET", target, "bytes=-4")
 	if w.Code != 206 || w.Body.String() != "6789" || w.Header().Get("Content-Range") != "bytes 6-9/10" ||
 		fmt.Sprint(requests) != "[HEAD  GET bytes=6-7 GET bytes=8-9]" {
