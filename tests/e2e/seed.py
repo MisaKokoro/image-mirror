@@ -59,14 +59,14 @@ def seed_manifest(store, root, originals, descriptor, block, missing):
     store.write('manifest/' + d, raw)
 
 
-def seed_busybox(store, fixture, originals, source, block):
+def seed_busybox(store, fixture, originals, block):
     # fixture is a skopeo dir: export of the ARM64 turboOCI converter output.
     repo, tag = 'library/busybox', '1.36.1'
     ref = f'docker.io/{repo}:{tag}'
-    source_ref = f'{source}/{repo}:{tag}'
     original = tag_digest(originals, repo, tag)
     source_manifest = json.loads(checked(originals, original))
-    manifest = json.loads((fixture / 'manifest.json').read_bytes())
+    manifest_bytes = (fixture / 'manifest.json').read_bytes()
+    manifest = json.loads(manifest_bytes)
     layers = manifest['layers']
     targets = [layer['annotations'][TARGET_DIGEST] for layer in layers]
     if targets != [item['digest'] for item in source_manifest['layers']] or len(layers) != 1:
@@ -77,13 +77,9 @@ def seed_busybox(store, fixture, originals, source, block):
         if len(raw) != item['size'] or 'sha256:' + hashlib.sha256(raw).hexdigest() != d:
             raise ValueError(f'invalid converted descriptor: {d}')
         store.write('meta/' + d, raw)
-    # The client pulls by its original name. The official snapshotter uses
-    # this label to probe the test registry containing identical source bytes.
-    layers[0]['annotations']['containerd.io/snapshot/image-ref'] = source_ref
     seed_layer(store, originals, targets[0], block, missing=None)
-    raw = json.dumps(manifest, separators=(',', ':')).encode()
-    d = 'sha256:' + hashlib.sha256(raw).hexdigest()
-    store.write('manifest/' + d, raw)
+    d = 'sha256:' + hashlib.sha256(manifest_bytes).hexdigest()
+    store.write('manifest/' + d, manifest_bytes)
     store.write('ref/' + ref, d.encode())
     return dict(fixture='turbo-busybox', objects=store.count, busybox=d, ref=ref,
                 original=original, layer=targets[0], config=manifest['config']['digest'],
@@ -100,7 +96,7 @@ def main():
     if fixture.is_dir():
         master, metadata = connection(cfg)
         with Writer(cfg['local_ip'], metadata, master) as store:
-            result = seed_busybox(store, fixture, cache, registry(cfg), block)
+            result = seed_busybox(store, fixture, cache, block)
         (ROOT / 'results/seed.json').write_text(json.dumps(result, indent=2))
         print(f"Preheated {result['ref']} ({result['objects']} Mooncake objects)")
         return

@@ -86,7 +86,7 @@
 
 当 `fixture/turbo-busybox/manifest.json` 存在时，本套件使用 ARM64 BusyBox 单镜像用例。测试源 registry 的 `library/busybox:1.36.1` 须提供原始 OCI manifest 和原始压缩层。使用官方 convertor 对该源镜像执行 `--turboOCI` 转换，再用 `skopeo copy --preserve-digests` 将转换标签导出至 `dir:fixture/turbo-busybox`。拷贝 fixture 时保留 `fixture/image.json` 中预期的 BusyBox 二进制摘要。
 
-该模式的 `seed` 将源仓引用写入转换 manifest 的层 annotation `containerd.io/snapshot/image-ref`，重新计算 manifest 摘要，最后发布唯一的 `ref/docker.io/library/busybox:1.36.1`。config 和元数据包整存，原始层 info 记录总长，全部原始 chunk 均预热。`verify` 验证 Range、短名拉取的摘要及容器内文件校验。可手动执行：
+该模式的 `seed` 按原始字节保存转换器输出的 manifest，以该文件的 SHA-256 发布 `ref/docker.io/library/busybox:1.36.1`。config 和元数据包整存，原始层 info 记录总长，全部原始 chunk 均预热。使用 BusyBox 短名创建新快照时，TCMU 首次探测需要直连 Docker Hub 的原始压缩层。`verify` 验证 Range、短名拉取的摘要及容器内文件校验。可手动执行：
 
 ```sh
 ./test.sh docker pull busybox:1.36.1
