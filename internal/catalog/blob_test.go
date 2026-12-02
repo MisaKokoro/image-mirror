@@ -66,7 +66,7 @@ func TestBlobReadBoundaries(t *testing.T) {
 		}), nil
 	}
 	repo := catalog.New(store, 4, time.Second, open)
-	blob, err := repo.OpenBlob(t.Context(), d, "https://registry.example/team/repo")
+	blob, err := repo.OpenBlob(t.Context(), d, catalog.BlobSource{RepositoryURL: "https://registry.example/team/repo"})
 	if err != nil {
 		t.Fatal(err)
 	}

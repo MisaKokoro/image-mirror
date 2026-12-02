@@ -296,3 +296,50 @@ func TestMetadataHeadAndIntegrity(t *testing.T) {
 		t.Fatal("served corrupt metadata", w)
 	}
 }
+
+func TestRedirectRangeFromInfo(t *testing.T) {
+	const data = "0123456789"
+	d := digest.FromString(data).String()
+	requests := make(chan string, 4)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/" {
+			return
+		}
+		requests <- r.URL.Path + " " + r.Header.Get("Range")
+		http.ServeContent(w, r, "blob", time.Time{}, strings.NewReader(data))
+	}))
+	defer origin.Close()
+	open, err := upstream.AllowedOrigins(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := "blob/" + d + "/"
+	store := objects{
+		root + "info":       []byte(fmt.Sprintf(`{"size":10,"sourceRepositoryURL":%q}`, origin.URL+"/source/pause")),
+		root + "chunks/4/0": []byte("0123"),
+		root + "chunks/4/2": []byte("89"),
+	}
+	handler := registryhttp.New(catalog.New(store, 4, time.Second, open))
+	target := "/accelerator/https://cdn.registry.k8s.io/containers/images/" + d + "?rid=transient"
+	w := request(handler, "GET", target, "bytes=2-8")
+	if w.Code != 206 || w.Body.String() != "2345678" || w.Header().Get("Content-Range") != "bytes 2-8/10" {
+		t.Fatal(w)
+	}
+	select {
+	case got := <-requests:
+		if want := "/v2/source/pause/blobs/" + d + " bytes=4-7"; got != want {
+			t.Fatalf("origin got %q, want %q", got, want)
+		}
+	default:
+		t.Fatal("no request for missing chunk")
+	}
+	// An explicit, disallowed request origin must not silently use the stored source.
+	w = request(handler, "GET", "/accelerator/https://elsewhere.example/v2/other/blobs/"+d, "bytes=4-7")
+	if w.Code != 503 || len(requests) != 0 {
+		t.Fatal(w)
+	}
+	w = request(handler, "GET", strings.Replace(target, "cdn.registry.k8s.io", "unknown.example", 1), "bytes=0-1")
+	if w.Code != 404 {
+		t.Fatal("unsupported redirect inferred a digest", w)
+	}
+}

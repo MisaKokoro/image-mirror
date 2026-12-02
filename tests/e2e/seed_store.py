@@ -72,8 +72,19 @@ class Writer:
         stored = self.buf[:n]
         if stored != value:
             if key.endswith('/info'):
-                actual = json.loads(stored).get('size')
-                if type(actual) is int and actual == json.loads(value)['size']:
+                current = json.loads(stored)
+                requested = json.loads(value)
+                if type(current.get('size')) is int and current['size'] == requested['size']:
+                    if not current.get('sourceRepositoryURL') and requested.get('sourceRepositoryURL'):
+                        # Upgrade size-only V1 records while retaining unknown fields and the pin.
+                        current['sourceRepositoryURL'] = requested['sourceRepositoryURL']
+                        updated = json.dumps(current).encode()
+                        address = self.reserve(len(updated))
+                        ctypes.memmove(address, updated, len(updated))
+                        if self.client.upsert_from(name, address, len(updated), self.pinned) != 0:
+                            raise RuntimeError(f'cannot upgrade {key}')
+                        if self.client.get_into(name, address, len(updated)) != len(updated) or self.buf[:len(updated)] != updated:
+                            raise RuntimeError(f'cannot verify upgraded {key}')
                     self.count += 1
                     return
             raise RuntimeError(f'conflicting object: {key}')

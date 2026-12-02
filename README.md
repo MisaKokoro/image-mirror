@@ -25,7 +25,7 @@
 | `ref/docker.io/library/ubuntu:latest` | 转换后的 manifest 或 image index 的 digest，纯文本，无换行 |
 | `manifest/<digest>` | manifest 或 index 的原始 JSON 字节，摘要必须与 key 相符 |
 | `meta/<digest>` | config 或单个 turboOCI 压缩元数据包的完整原始字节 |
-| `blob/<digest>/info` | 原始层的总长度，例如 `{"size":1048577}`。允许新增 JSON 字段 |
+| `blob/<digest>/info` | 原始层总长和缺块备用源仓，例如 `{"size":264141,"sourceRepositoryURL":"https://registry.k8s.io/pause"}`。兼容仅含 size 的旧值 |
 | `blob/<digest>/chunks/<B>/<i>` | 原始压缩层的第 i 块，B 是十进制字节数。块号从 0 开始，尾块保留实际长度 |
 | `url/<sha256-digest>` | 可选重定向映射。摘要输入为 `scheme://host/escaped-path`，value 如 `{"digest":"sha256:…","sourceRepositoryURL":"https://registry.example/team/app"}` |
 
@@ -37,7 +37,7 @@ Docker 客户端负责展开短名。在配置了 hosts.toml 的 Docker 28.5.2 �
 
 manifest 支持按 tag 或 digest 的 GET/HEAD。tag 映射或 manifest 读取失败（含缺失、超时、内容损坏）统一返回 404 MANIFEST_UNKNOWN，由客户端 resolver 尝试原 registry。
 
-Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UNKNOWN，存储异常或摘要损坏返回 503。OverlayBD 的原始层入口解析内嵌 URL，以 info 的 size 生成带数字总长的 Content-Range，按块读取所需区间。缺块时从请求指定的可信源仓取缺失字节；缺 info 时先向源仓 HEAD 获取总长，再读取仍在缓存的块。回源响应必须是长度和区间均正确的 206。返回部分数据后出错会中断传输。
+Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UNKNOWN，存储异常或摘要损坏返回 503。OverlayBD 的原始层入口解析内嵌 URL，以 info 的 size 生成带数字总长的 Content-Range，按块读取所需区间。对于 Kubernetes CDN 的 HTTPS 路径 `cdn.registry.k8s.io/containers/images/sha256:<hex>`，直接从路径提取 digest，忽略临时查询参数。缺块时优先使用请求或已注册映射提供的仓库，否则使用 info.sourceRepositoryURL，按允许列表从稳定 registry 读取缺失区间。旧 info 缺少源仓时，已知 CDN 路径还可使用已有 URL 映射补充源仓。缺 info 时先向源仓 HEAD 获取总长，再读取仍在缓存的块。回源响应必须是长度和区间均正确的 206。返回部分数据后出错会中断传输。
 
 ## 构建与运行
 
@@ -57,7 +57,7 @@ go build -tags mooncake -o image-mirror .
 
 `--chunksize` 默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
 
-`--origin-registries` 列出允许回源的协议和主机（含端口），默认留空时仅服务缓存命中。测试套件自动加入本机 registry。代理只向允许的源仓使用进程的 Docker 凭证。
+`--origin-registries` 列出允许回源的协议和主机（含端口），默认留空时仅服务缓存命中。测试套件自动加入本机 registry。测试套件可通过 `init --origin-registries https://registry.k8s.io` 追加公网源仓。代理只向允许的源仓使用进程的 Docker 凭证。
 
 `-local` 是 SDK 客户端可达的本机地址。`-listen` 默认为 `127.0.0.1:5000`。普通协议测试可直接执行 `go test -race ./...`。
 

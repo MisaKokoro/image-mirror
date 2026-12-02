@@ -62,12 +62,22 @@ func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner
 		h.serveRegistry(w, r, u.Host, u.Path, u.Scheme)
 		return
 	}
-	d, repository, err := h.repo.ResolveBlobURL(r.Context(), u.Scheme+"://"+u.Host+u.EscapedPath())
+	stableURL := u.Scheme + "://" + u.Host + u.EscapedPath()
+	if u.Scheme == "https" && (strings.EqualFold(u.Host, "cdn.registry.k8s.io") || strings.EqualFold(u.Host, "cdn.registry.k8s.io:443")) {
+		ref, ok := strings.CutPrefix(u.EscapedPath(), "/containers/images/")
+		if ok {
+			if d, err := digest.Parse(ref); err == nil && d.Algorithm() == digest.SHA256 {
+				h.blob(w, r, d, catalog.BlobSource{RedirectURL: stableURL})
+				return
+			}
+		}
+	}
+	d, repository, err := h.repo.ResolveBlobURL(r.Context(), stableURL)
 	if err != nil {
 		readError(w, r, err, "BLOB_UNKNOWN")
 		return
 	}
-	h.blob(w, r, d, repository)
+	h.blob(w, r, d, catalog.BlobSource{RepositoryURL: repository})
 }
 
 func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path string, scheme string) {
@@ -96,7 +106,7 @@ func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path
 		if scheme == "" {
 			h.metadata(w, r, d)
 		} else {
-			h.blob(w, r, d, scheme+"://"+ns+"/"+repo)
+			h.blob(w, r, d, catalog.BlobSource{RepositoryURL: scheme + "://" + ns + "/" + repo})
 		}
 		return
 	}

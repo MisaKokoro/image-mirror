@@ -12,18 +12,24 @@ import (
 	"github.com/opencontainers/go-digest"
 )
 
+// BlobSource identifies a registry repository or a recognized redirect with a legacy URL mapping.
+type BlobSource struct {
+	RepositoryURL string
+	RedirectURL   string
+}
+
 type Blob struct {
 	repo      *Repository
 	digest    digest.Digest
 	keyPrefix string
 	size      int64
-	sourceURL string
+	source    BlobSource
 	remote    RangeReader // Reused if the size was obtained from the origin.
 }
 
-func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, sourceURL string) (*Blob, error) {
+func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, source BlobSource) (*Blob, error) {
 	root := "blob/" + d.String() + "/"
-	b := &Blob{repo: r, digest: d, keyPrefix: root + "chunks/" + strconv.FormatInt(r.chunkSize, 10) + "/", sourceURL: sourceURL}
+	b := &Blob{repo: r, digest: d, keyPrefix: root + "chunks/" + strconv.FormatInt(r.chunkSize, 10) + "/", source: source}
 	raw, err := r.get(ctx, root+"info")
 	if errors.Is(err, fs.ErrNotExist) && r.openOrigin != nil {
 		// The request identifies the origin even if the cached size is missing.
@@ -43,7 +49,8 @@ func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, sourceURL st
 		return nil, err
 	}
 	var info struct {
-		Size *int64 `json:"size"`
+		Size                *int64 `json:"size"`
+		SourceRepositoryURL string `json:"sourceRepositoryURL"`
 	}
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return nil, fmt.Errorf("decode blob %s: %w", d, err)
@@ -52,6 +59,9 @@ func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, sourceURL st
 		return nil, fmt.Errorf("invalid blob dimensions for %s", d)
 	}
 	b.size = *info.Size
+	if b.source.RepositoryURL == "" {
+		b.source.RepositoryURL = info.SourceRepositoryURL
+	}
 	return b, nil
 }
 
@@ -114,8 +124,19 @@ func (b *Blob) readOrigin(ctx context.Context, client RangeReader, start, end in
 }
 
 func (b *Blob) openSource(ctx context.Context) (RangeReader, error) {
-	if b.sourceURL == "" {
+	repository := b.source.RepositoryURL
+	if repository == "" && b.source.RedirectURL != "" {
+		d, legacy, err := b.repo.ResolveBlobURL(ctx, b.source.RedirectURL)
+		if err != nil {
+			return nil, err
+		}
+		if d != b.digest {
+			return nil, fmt.Errorf("conflicting redirect digest: %s", d)
+		}
+		repository = legacy
+	}
+	if repository == "" {
 		return nil, fs.ErrNotExist
 	}
-	return b.repo.openOrigin(ctx, b.sourceURL, b.digest)
+	return b.repo.openOrigin(ctx, repository, b.digest)
 }

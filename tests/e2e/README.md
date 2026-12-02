@@ -73,7 +73,8 @@
 | `--chunksize`（兼容 `--chunk-size`） | 代理和预热端共享的块大小，默认 256 KiB。接受字节整数或 KiB、MiB 后缀，范围为 1 字节至 16 MiB |
 | `--mirror-listen-host`、`--mirror-port`、`--timeout` | image-mirror 监听地址、端口和单次读取超时 |
 | `--registry-listen-host`、`--registry-port` | 测试源仓监听地址与端口 |
-| `--docker-proxy` | 测试 dockerd 的公网代理，默认 `http://127.0.0.1:7890` |
+| `--origin-registries` | 额外允许的回源地址，如 `https://registry.k8s.io`，多个值用逗号分隔 |
+| `--docker-proxy` | 测试 dockerd 与 mirror 的公网代理（mirror 优先使用现有代理环境变量），默认 `http://127.0.0.1:7890` |
 | `--api-port`、`--device-tenant` | 官方 TCMU 的本地服务端口与 snapshotter 设备 tenant |
 | `--master`、`--metadata`、`--local-ip`、`--mooncake-lib-dir` | 外部集群和 SDK 客户端配置 |
 | `--local-port-base` | 自建 Mooncake 使用的五个连续端口，默认从 22401 开始 |
@@ -86,7 +87,7 @@
 
 当 `fixture/turbo-busybox/manifest.json` 存在时，本套件使用 ARM64 BusyBox 单镜像用例。测试源 registry 的 `library/busybox:1.36.1` 须提供原始 OCI manifest 和原始压缩层。使用官方 convertor 对该源镜像执行 `--turboOCI` 转换，再用 `skopeo copy --preserve-digests` 将转换标签导出至 `dir:fixture/turbo-busybox`。拷贝 fixture 时保留 `fixture/image.json` 中预期的 BusyBox 二进制摘要。
 
-该模式的 `seed` 按原始字节保存转换器输出的 manifest，以该文件的 SHA-256 发布 `ref/docker.io/library/busybox:1.36.1`。config 和元数据包整存，原始层 info 记录总长，全部原始 chunk 均预热。使用 BusyBox 短名创建新快照时，TCMU 首次探测需要直连 Docker Hub 的原始压缩层。`verify` 验证 Range、短名拉取的摘要及容器内文件校验。可手动执行：
+该模式的 `seed` 按原始字节保存转换器输出的 manifest，以该文件的 SHA-256 发布 `ref/docker.io/library/busybox:1.36.1`。config 和元数据包整存，原始层 info 记录总长和源仓 URL，全部原始 chunk 均预热。使用 BusyBox 短名创建新快照时，TCMU 首次探测需要直连 Docker Hub 的原始压缩层。`verify` 验证 Range、短名拉取的摘要及容器内文件校验。可手动执行：
 
 ```sh
 ./test.sh docker pull busybox:1.36.1
