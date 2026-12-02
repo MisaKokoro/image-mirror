@@ -82,6 +82,26 @@
 
 脚本用于已准备好 ARM64 软件包和测试镜像的联调目录。bin/ 下需有 image-mirror、两套官方组件和包内运行时。预热脚本使用 Mooncake Python SDK 的 hard pin 和 upsert_from；可以安装对应版本的 wheel，也可使用验证机已有的 build-mooncake/mooncake-integration 扩展。本地 Mooncake 程序、SDK 及补充的 turboOCI gzip fixture 使用验证机父目录下的构建和数据。三个容器用例分别校验从源仓拉取的 BusyBox、预热的 turboOCI 镜像以及由源仓提供的原始 OCI 镜像。重复运行会复用 Docker 与 OverlayBD 本地缓存。
 
+## 按原始镜像名转换并预热
+
+在 suite 的 registry、Mooncake 和 image-mirror 就绪后执行：
+
+```sh
+./test.sh seed registry.k8s.io/pause:3.9 docker.io/library/alpine:3.21
+./test.sh docker pull registry.k8s.io/pause:3.9
+./test.sh docker pull docker.io/library/alpine:3.21
+```
+
+该命令使用 skopeo 选取 linux/arm64 源 manifest，在本套件的 registry 内调用官方 convertor 生成 turboOCI。原始层 digest 须在复制和转换中保持一致。每个镜像的 config、turboOCI 元数据、原始压缩层的 info 及所有 chunk 写完后，脚本按转换器输出的原始字节写入 manifest，最后发布原镜像名的 ref。每个镜像独立发布。输出的 digest 应等于同名 Docker pull 的 Digest；这可以区分代理返回的转换镜像和 Docker 回退取得的源镜像。
+
+Mooncake 重启、套件的 `registry-data/` 仍在时，可以离线恢复上次暂存的版本：
+
+```sh
+./test.sh seed --cached registry.k8s.io/pause:3.9 docker.io/library/alpine:3.21
+```
+
+要跟踪源仓 tag 的更新，可重新执行不带 `--cached` 的 seed 命令。脚本会到源仓解析当前 tag；若对应的源 manifest digest 已在套件 registry 里转换过，就复用转换结果并重新写入 Mooncake。公网访问复用套件代理配置，私有源仓可先用 skopeo login 登录。该方式发布单平台 manifest，宿主机需要 skopeo 和带运行时工具的官方 convertor，Mooncake 需有空间容纳待测数据。无参数 seed 继续使用原有 fixture。
+
 ## 仅预热 turboOCI BusyBox
 
 当 `fixture/turbo-busybox/manifest.json` 存在时，本套件使用 ARM64 BusyBox 单镜像用例。测试源 registry 的 `library/busybox:1.36.1` 须提供原始 OCI manifest 和原始压缩层。使用官方 convertor 对该源镜像执行 `--turboOCI` 转换，再用 `skopeo copy --preserve-digests` 将转换标签导出至 `dir:fixture/turbo-busybox`。拷贝 fixture 时保留 `fixture/image.json` 中预期的 BusyBox 二进制摘要。

@@ -162,7 +162,10 @@ def main():
         'device_tenant':'本机 snapshotter 设备 tenant', 'local_port_base':'本地 Mooncake 的五个连续端口的起点'
     }.items():
         init.add_argument('--'+key.replace('_','-'),type=type(c[key]),help=helptext)
-    for name in ('start','stop','status','doctor','seed','verify','docker'):
+    seed = sub.add_parser('seed', help='预热指定的 linux/arm64 镜像，省略参数时预热自带 fixture')
+    seed.add_argument('--cached', action='store_true', help='从本地保留的镜像重新预热，跳过源仓更新')
+    seed.add_argument('images', nargs='*', metavar='REGISTRY/REPO:TAG')
+    for name in ('start','stop','status','doctor','verify','docker'):
         sub.add_parser(name)
     args = parser.parse_args()
     if args.action == 'status':
@@ -196,7 +199,10 @@ def main():
         elif args.action == 'doctor':
             doctor(c)
         elif args.action == 'seed':
-            subprocess.run([sys.executable, ROOT/'seed.py'], env=environment(c), check=True)
+            if args.cached and not args.images:
+                parser.error('--cached 需要指定已预热过的镜像名')
+            script = ROOT / ('seed_image.py' if args.images else 'seed.py')
+            subprocess.run([sys.executable, script, *(['--cached'] if args.cached else []), *args.images], env=environment(c), check=True)
         elif args.action == 'verify':
             modes = ('ranges','busybox') if (ROOT/'fixture/turbo-busybox').is_dir() else ('ranges','busybox','warm','cold')
             for mode in modes:
