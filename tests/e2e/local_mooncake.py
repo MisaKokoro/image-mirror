@@ -53,16 +53,44 @@ def show_endpoints(port):
     print(f'{shlex.quote(str(ROOT/"test.sh"))} init --master {master} --metadata {metadata} --local-ip 127.0.0.1')
 
 
+def show_logs(state, logs, args):
+    names = {'master': 'mooncake_master.INFO', 'storage': 'mooncake-transfer-engine.INFO'}
+    files = []
+    for service in ([args.service] if args.service else names):
+        current = pid(service, state)
+        if current is None:
+            raise RuntimeError(f'独立 Mooncake {service} 未运行，历史日志见 {logs}')
+        path = logs/names[service]
+        target = path.resolve(strict=True)
+        if target.suffix != f'.{current}':
+            raise RuntimeError(f'{path} 当前指向 {target.name}，与运行中的 {service} PID {current} 不匹配')
+        print(f'{service} (PID {current}): {target.name}', file=sys.stderr, flush=True)
+        files.append(str(path))
+    command = ['tail', '-n', str(args.lines)]
+    if args.follow:
+        command.append('-F')
+    os.execvp('tail', [*command, '--', *files])
+
+
 def main():
     parser = argparse.ArgumentParser(prog='./mooncake.sh', description='管理本目录独立的 Mooncake master 和 storage')
     commands = parser.add_subparsers(dest='action', required=True)
     start = commands.add_parser('start', help='启动本机 TCP 集群并打印接入命令')
     start.add_argument('--port-base', type=int, help='占用五个连续端口，初始值 22701')
     commands.add_parser('status', help='显示本地实例 PID、连接地址和就绪状态')
+    view = commands.add_parser('logs', help='查看当前独立集群的 INFO 日志')
+    view.add_argument('service', nargs='?', choices=('master', 'storage'), help='默认显示两个进程')
+    view.add_argument('-n', '--lines', type=int, default=30, help='每个进程显示的最近行数，默认 30')
+    view.add_argument('-f', '--follow', action='store_true', help='持续跟踪日志')
     commands.add_parser('stop', help='停止本脚本管理的内存集群')
     args = parser.parse_args()
 
     state, logs, config, data = (CLUSTER/name for name in ('state','logs','config','data'))
+    if args.action == 'logs':
+        if args.lines < 0:
+            parser.error('行数必须大于或等于 0')
+        show_logs(state, logs, args)
+        return
     CLUSTER.mkdir(exist_ok=True)
     with (CLUSTER/'.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

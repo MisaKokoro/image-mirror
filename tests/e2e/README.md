@@ -54,6 +54,16 @@
 
 独立集群的 PID、配置和日志保存在 `standalone-mooncake/`。`test.sh stop` 后可以继续使用该集群。`mooncake.sh stop` 会释放本次实例的内存对象，下次使用测试 fixture 时重新 seed。
 
+查看这个独立集群的服务端 INFO 日志：
+
+```sh
+./mooncake.sh logs                # master 和 storage 各最近 30 行
+./mooncake.sh logs master -n 100
+./mooncake.sh logs storage -f     # 追加显示，Ctrl-C 退出查看
+```
+
+命令按运行中进程的 PID 核对 `standalone-mooncake/logs/mooncake_master.INFO` 和 `standalone-mooncake/logs/mooncake-transfer-engine.INFO` 的实际文件。该目录的 `master.log`、`storage.log` 记录标准输出和标准错误，可用于排查启动问题。套件顶层 `logs/mooncake-transfer-engine.INFO` 还会被使用 Mooncake SDK 的 image-mirror 和预热进程更新。连接其他机器上部署的集群时，服务端日志需到对应 master 和 storage 节点查看。
+
 ## 连接外部 Mooncake
 
 ```bash
