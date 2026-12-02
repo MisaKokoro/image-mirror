@@ -7,11 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/MisaKokoro/image-mirror/internal/catalog"
 	"github.com/opencontainers/go-digest"
 )
 
-func (h *Handler) blob(w http.ResponseWriter, r *http.Request, d digest.Digest, source catalog.BlobSource) {
+func (h *Handler) blob(w http.ResponseWriter, r *http.Request, d digest.Digest, source string) {
 	blob, err := h.repo.OpenBlob(r.Context(), d, source)
 	if err != nil {
 		readError(w, r, err, "BLOB_UNKNOWN")

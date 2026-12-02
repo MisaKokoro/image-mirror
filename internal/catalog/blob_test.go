@@ -54,7 +54,7 @@ func TestBlobReadBoundaries(t *testing.T) {
 	var ranges []string
 	open := func(ctx context.Context, repo string, blob digest.Digest) (catalog.RangeReader, error) {
 		opens++
-		if blob != d || repo != "https://registry.example/team/repo" {
+		if blob != d || repo != "https://registry.example/v2/team/repo/blobs/"+d.String() {
 			t.Fatal(blob, repo)
 		}
 		return readRange(func(ctx context.Context, start, end, size int64) ([]byte, error) {
@@ -66,7 +66,7 @@ func TestBlobReadBoundaries(t *testing.T) {
 		}), nil
 	}
 	repo := catalog.New(store, 4, time.Second, open)
-	blob, err := repo.OpenBlob(t.Context(), d, catalog.BlobSource{RepositoryURL: "https://registry.example/team/repo"})
+	blob, err := repo.OpenBlob(t.Context(), d, "https://registry.example/v2/team/repo/blobs/"+d.String())
 	if err != nil {
 		t.Fatal(err)
 	}

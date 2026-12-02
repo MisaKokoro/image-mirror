@@ -1,6 +1,7 @@
 package upstream_test
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +34,9 @@ func TestRejectInvalidRangeResponse(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
-			src, err := upstream.Open(t.Context(), server.URL+"/team/test", digest.FromString("abcd"))
+			d := digest.FromString("abcd")
+			origins, _ := upstream.AllowedOrigins(server.URL)
+			src, err := origins.Open(t.Context(), server.URL+"/v2/team/test/blobs/"+d.String(), d)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,11 +55,51 @@ func TestOriginAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, raw := range []string{"https" + server.URL[4:] + "/team/repo", server.URL + ".example/team/repo", "https://registry.example/team/repo"} {
-		if _, err := open(t.Context(), raw, digest.FromString("layer")); err == nil {
+		if _, err := open.Open(t.Context(), raw, digest.FromString("layer")); err == nil {
 			t.Fatal("allowed unconfigured origin", raw)
 		}
 	}
-	if _, err := open(t.Context(), server.URL+"/team/repo", digest.FromString("layer")); err != nil {
+	if _, err := open.Open(t.Context(), server.URL+"/team/repo", digest.FromString("layer")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRegistryRedirectRequiresAllowedDownloadOrigin(t *testing.T) {
+	download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.RequestURI != "/data?sig=a%2Fb" || r.Header.Get("Range") != "bytes=0-0" {
+			t.Errorf("unexpected download request: %v %v", r.RequestURI, r.Header)
+		}
+		w.Header().Set("Content-Range", "bytes 0-0/1")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = io.WriteString(w, "a")
+	}))
+	defer download.Close()
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/" {
+			http.Redirect(w, r, download.URL+"/data?sig=a%2Fb", http.StatusTemporaryRedirect)
+		}
+	}))
+	defer registry.Close()
+	d := digest.FromString("a")
+	for _, allow := range []bool{false, true} {
+		list := registry.URL
+		if allow {
+			list += "," + download.URL
+		}
+		o, err := upstream.AllowedOrigins(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := o.Open(t.Context(), registry.URL+"/v2/team/test/blobs/"+d.String(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := src.ReadRange(t.Context(), 0, 1, 1)
+		if !allow && !errors.Is(err, upstream.ErrOriginDenied) {
+			t.Fatalf("expected denied redirect: %v", err)
+		}
+		if allow && (string(data) != "a" || err != nil) {
+			t.Fatalf("download: %q %v", data, err)
+		}
 	}
 }

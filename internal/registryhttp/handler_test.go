@@ -37,8 +37,12 @@ func (s objects) Size(ctx context.Context, key string) (int64, error) {
 	return int64(len(b)), err
 }
 
-func newMirror(s objects, timeout time.Duration) http.Handler {
-	return registryhttp.New(catalog.New(s, 4, timeout, upstream.Open))
+func newMirror(s objects, timeout time.Duration, allow ...string) http.Handler {
+	origins, err := upstream.AllowedOrigins(strings.Join(allow, ","))
+	if err != nil {
+		panic(err)
+	}
+	return registryhttp.New(catalog.New(s, 4, timeout, origins.Open), origins.DownloadClient(timeout))
 }
 
 func request(m http.Handler, method, path, span string) *httptest.ResponseRecorder {
@@ -94,7 +98,7 @@ type failedStore struct{}
 func (failedStore) Get(context.Context, string) ([]byte, error) { return nil, context.DeadlineExceeded }
 func (failedStore) Size(context.Context, string) (int64, error) { return 0, context.DeadlineExceeded }
 func TestManifestStoreFailure(t *testing.T) {
-	m := registryhttp.New(catalog.New(failedStore{}, 4, time.Second, nil))
+	m := registryhttp.New(catalog.New(failedStore{}, 4, time.Second, nil), nil)
 	for _, ref := range []string{"latest", digest.FromString("manifest").String()} {
 		for _, method := range []string{"GET", "HEAD"} {
 			w := request(m, method, "/v2/team/demo/manifests/"+ref+"?ns=registry.example", "")
@@ -170,7 +174,7 @@ func TestMixedOrigin(t *testing.T) {
 	defer origin.Close()
 	root := "blob/" + d + "/"
 	s := objects{root + "info": []byte(fmt.Sprintf(`{"size":10,"chunkSize":4,"origin":"%s/team/demo"}`, origin.URL)), root + "chunks/4/0": []byte("0123"), root + "chunks/4/2": []byte("89")}
-	m := newMirror(s, 3*time.Second)
+	m := newMirror(s, 3*time.Second, origin.URL)
 	w := request(m, "GET", "/accelerator/"+origin.URL+path, "bytes=2-8")
 	if w.Code != 206 || w.Body.String() != "2345678" || fmt.Sprint(requests) != "[bytes=4-7]" {
 		t.Fatalf("response=%v body=%s upstream=%v", w.Code, w.Body, requests)
@@ -183,7 +187,7 @@ func TestMixedOrigin(t *testing.T) {
 func TestTruncatedStream(t *testing.T) {
 	d := digest.FromString("abcdefgh").String()
 	root := "blob/" + d + "/"
-	m := registryhttp.New(catalog.New(objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/4/0": []byte("abcd")}, 4, time.Second, nil))
+	m := registryhttp.New(catalog.New(objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/4/0": []byte("abcd")}, 4, time.Second, nil), nil)
 	srv := httptest.NewServer(m)
 	defer srv.Close()
 	resp, err := srv.Client().Get(srv.URL + "/accelerator/https://docker.io/v2/library/demo/blobs/" + d)
@@ -200,7 +204,7 @@ func TestSharedBlobUsesRequestRepository(t *testing.T) {
 	const data = "abcd"
 	d := digest.FromString(data).String()
 	s := objects{"blob/" + d + "/info": []byte(`{"size":4,"chunkSize":4}`)}
-	m := newMirror(s, time.Second)
+	var m http.Handler
 	path := "/v2/team/demo/blobs/" + d
 	for i := 0; i < 2; i++ {
 		calls := make(chan string, 2)
@@ -213,7 +217,8 @@ func TestSharedBlobUsesRequestRepository(t *testing.T) {
 		}))
 		defer origin.Close()
 
-		alias := fmt.Sprintf("https://cdn.example/object%d", i)
+		m = newMirror(s, time.Second, origin.URL)
+		alias := fmt.Sprintf("%s/object%d", origin.URL, i)
 		s["url/"+digest.FromString(alias).String()] = []byte(fmt.Sprintf(`{"digest":%q,"sourceRepositoryURL":%q}`, d, origin.URL+"/team/demo"))
 		for _, target := range []string{"/accelerator/" + origin.URL + path, "/accelerator/" + alias} {
 			w := request(m, "GET", target, "bytes=1-2")
@@ -222,7 +227,7 @@ func TestSharedBlobUsesRequestRepository(t *testing.T) {
 			}
 			select {
 			case p := <-calls:
-				if p != path {
+				if "/accelerator/"+origin.URL+p != target {
 					t.Fatal(p)
 				}
 			default:
@@ -261,7 +266,7 @@ func TestMissingBlobLayout(t *testing.T) {
 	}))
 	defer origin.Close()
 	s := objects{}
-	m := newMirror(s, time.Second)
+	m := newMirror(s, time.Second, origin.URL)
 	target := "/accelerator/" + origin.URL + path
 	w := request(m, "GET", target, "bytes=-4")
 	if w.Code != 206 || w.Body.String() != "6789" || w.Header().Get("Content-Range") != "bytes 6-9/10" ||
@@ -287,7 +292,7 @@ func TestMetadataHeadAndIntegrity(t *testing.T) {
 	d := digest.FromString("config").String()
 	path := "/v2/team/demo/blobs/" + d + "?ns=registry.example"
 	s := objects{"meta/" + d: []byte("config")}
-	head := registryhttp.New(catalog.New(sizeOnly{s}, 4, time.Second, nil))
+	head := registryhttp.New(catalog.New(sizeOnly{s}, 4, time.Second, nil), nil)
 	if w := request(head, "HEAD", path, ""); w.Code != 200 || w.Header().Get("Content-Length") != "6" || w.Body.Len() != 0 {
 		t.Fatal(w)
 	}
@@ -297,49 +302,49 @@ func TestMetadataHeadAndIntegrity(t *testing.T) {
 	}
 }
 
-func TestRedirectRangeFromInfo(t *testing.T) {
+func TestDownloadUsesExactTarget(t *testing.T) {
 	const data = "0123456789"
 	d := digest.FromString(data).String()
+	const query = "token=a%2Bb&x=1&x=2"
 	requests := make(chan string, 4)
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v2/" {
-			return
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("unexpected credentials")
 		}
-		requests <- r.URL.Path + " " + r.Header.Get("Range")
+		requests <- r.RequestURI + " " + r.Header.Get("Range")
 		http.ServeContent(w, r, "blob", time.Time{}, strings.NewReader(data))
 	}))
-	defer origin.Close()
-	open, err := upstream.AllowedOrigins(origin.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	defer srv.Close()
 	root := "blob/" + d + "/"
-	store := objects{
-		root + "info":       []byte(fmt.Sprintf(`{"size":10,"sourceRepositoryURL":%q}`, origin.URL+"/source/pause")),
-		root + "chunks/4/0": []byte("0123"),
-		root + "chunks/4/2": []byte("89"),
-	}
-	handler := registryhttp.New(catalog.New(store, 4, time.Second, open))
-	target := "/accelerator/https://cdn.registry.k8s.io/containers/images/" + d + "?rid=transient"
-	w := request(handler, "GET", target, "bytes=2-8")
-	if w.Code != 206 || w.Body.String() != "2345678" || w.Header().Get("Content-Range") != "bytes 2-8/10" {
-		t.Fatal(w)
-	}
-	select {
-	case got := <-requests:
-		if want := "/v2/source/pause/blobs/" + d + " bytes=4-7"; got != want {
-			t.Fatalf("origin got %q, want %q", got, want)
+	store := objects{root + "info": []byte(`{"size":10,"sourceRepositoryURL":"https://ignored.invalid/repo"}`), root + "chunks/4/0": []byte("0123"), root + "chunks/4/2": []byte("89")}
+	path := "/object%2Ftest"
+	target := srv.URL + path
+	m := newMirror(store, time.Second, srv.URL)
+	for _, mapped := range []bool{false, true} {
+		wanted := "bytes=2-8"
+		if mapped {
+			store["url/"+digest.FromString(target).String()] = []byte(fmt.Sprintf(`{"digest":%q,"sourceRepositoryURL":"https://ignored.invalid/repo"}`, d))
+			wanted = "bytes=4-7"
 		}
-	default:
-		t.Fatal("no request for missing chunk")
+		w := request(m, "GET", "/accelerator/"+target+"?"+query, "bytes=2-8")
+		if w.Code != 206 || w.Body.String() != "2345678" || w.Header().Get("Content-Range") != "bytes 2-8/10" {
+			t.Fatal(w)
+		}
+		select {
+		case got := <-requests:
+			if got != path+"?"+query+" "+wanted {
+				t.Fatal(got)
+			}
+		default:
+			t.Fatal("no download")
+		}
 	}
-	// An explicit, disallowed request origin must not silently use the stored source.
-	w = request(handler, "GET", "/accelerator/https://elsewhere.example/v2/other/blobs/"+d, "bytes=4-7")
-	if w.Code != 503 || len(requests) != 0 {
+	w := request(m, "GET", "/accelerator/https://cdn.registry.k8s.io/containers/images/"+d+"?rid=test", "bytes=0-1")
+	if w.Code != 206 || w.Body.String() != "01" {
 		t.Fatal(w)
 	}
-	w = request(handler, "GET", strings.Replace(target, "cdn.registry.k8s.io", "unknown.example", 1), "bytes=0-1")
-	if w.Code != 404 {
-		t.Fatal("unsupported redirect inferred a digest", w)
+	w = request(m, "GET", "/accelerator/https://cdn.registry.k8s.io/containers/images/"+d+"?rid=test", "bytes=4-6")
+	if w.Code != 503 {
+		t.Fatal(w)
 	}
 }

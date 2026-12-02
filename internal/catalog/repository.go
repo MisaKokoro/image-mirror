@@ -15,7 +15,7 @@ import (
 )
 
 // OpenOrigin opens the original registry blob on the first cache miss of a read.
-type OpenOrigin func(ctx context.Context, repositoryURL string, blob digest.Digest) (RangeReader, error)
+type OpenOrigin func(ctx context.Context, downloadURL string, blob digest.Digest) (RangeReader, error)
 
 type RangeReader interface {
 	Size(context.Context) (int64, error)                                   // Used when the local blob layout is missing.
@@ -77,28 +77,20 @@ func ParseRepository(host, path string) (reference.Named, error) {
 	return named, nil
 }
 
-// ResolveBlobURL accepts registered redirect URLs. Older mappings contain only a digest.
-func (r *Repository) ResolveBlobURL(ctx context.Context, stableURL string) (digest.Digest, string, error) {
+// ResolveBlobURL reads only the content identity, including from older JSON aliases.
+func (r *Repository) ResolveBlobURL(ctx context.Context, stableURL string) (digest.Digest, error) {
 	raw, err := r.get(ctx, "url/"+digest.FromString(stableURL).String())
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	if d, err := digest.Parse(string(raw)); err == nil {
-		return d, "", nil
+		return d, nil
 	}
-	var alias struct {
-		Digest              digest.Digest
-		SourceRepositoryURL string
-	}
+	var alias struct{ Digest digest.Digest }
 	if err := json.Unmarshal(raw, &alias); err != nil {
-		return "", "", err
+		return "", err
 	}
-	if err := alias.Digest.Validate(); err != nil {
-		return "", "", err
-	}
-	// Legacy digest-only and digest+repository records support cache hits.
-	// Origin.Open validates the explicit source URL before making any request.
-	return alias.Digest, alias.SourceRepositoryURL, nil
+	return alias.Digest, alias.Digest.Validate()
 }
 
 type Manifest struct {

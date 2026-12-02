@@ -52,9 +52,9 @@ func run(ctx context.Context) error {
 	local := flag.String("local", "", "Mooncake client network address")
 	timeout := flag.Duration("timeout", 10*time.Second, "timeout per storage read or upstream range")
 	chunk := flag.String("chunksize", "256KiB", "blob chunk size shared with the preheater (bytes, KiB or MiB)")
-	origins := flag.String("origin-registries", "", "trusted registry origins for layer fallback (comma-separated scheme://host[:port])")
+	origins := flag.String("origin-registries", "", "trusted registry and download origins for layer fallback (comma-separated scheme://host[:port])")
 	flag.Parse()
-	openOrigin, err := upstream.AllowedOrigins(*origins)
+	originsPolicy, err := upstream.AllowedOrigins(*origins)
 	if err != nil {
 		return err
 	}
@@ -71,8 +71,8 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer s.Close()
-	repo := catalog.New(s, chunkSize, *timeout, openOrigin)
-	handler := registryhttp.New(repo)
+	repo := catalog.New(s, chunkSize, *timeout, originsPolicy.Open)
+	handler := registryhttp.New(repo, originsPolicy.DownloadClient(*timeout))
 	server := http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	log.Printf("serving image mirror on %s (chunksize=%d bytes)", *listen, chunkSize)
 	result := make(chan error, 1)

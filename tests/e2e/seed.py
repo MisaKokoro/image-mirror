@@ -27,13 +27,13 @@ def checked(root, digest, size=None):
     return raw
 
 
-def seed_layer(store, root, digest, block, missing, source_repository):
+def seed_layer(store, root, digest, block, missing):
     with object_path(root, digest).open('rb') as layer:
         if 'sha256:' + hashlib.file_digest(layer, 'sha256').hexdigest() != digest:
             raise ValueError(f'original layer digest mismatch: {digest}')
         length = layer.seek(0, 2)
         layer.seek(0)
-        store.write(f'blob/{digest}/info', json.dumps({'size': length, 'sourceRepositoryURL': source_repository}).encode())
+        store.write(f'blob/{digest}/info', json.dumps({'size': length}).encode())
         for start in range(0, length, block):
             chunk = layer.read(block)
             if len(chunk) != min(block, length - start):
@@ -43,19 +43,19 @@ def seed_layer(store, root, digest, block, missing, source_repository):
                 store.write(key, chunk, pin=False)
 
 
-def seed_manifest(store, root, originals, descriptor, block, missing, source_repository):
+def seed_manifest(store, root, originals, descriptor, block, missing):
     d = descriptor['digest']
     raw = checked(root, d, descriptor.get('size'))
     manifest = json.loads(raw)
     if 'manifests' in manifest:
         for child in manifest['manifests']:
-            seed_manifest(store, root, originals, child, block, missing, source_repository)
+            seed_manifest(store, root, originals, child, block, missing)
     else:
         for item in [manifest['config'], *manifest['layers']]:
             store.write('meta/' + item['digest'], checked(root, item['digest'], item['size']))
         for layer in manifest['layers']:
             target = layer['annotations'][TARGET_DIGEST]
-            seed_layer(store, originals, target, block, missing, source_repository)
+            seed_layer(store, originals, target, block, missing)
     store.write('manifest/' + d, raw)
 
 
@@ -77,7 +77,7 @@ def seed_busybox(store, fixture, originals, block):
         if len(raw) != item['size'] or 'sha256:' + hashlib.sha256(raw).hexdigest() != d:
             raise ValueError(f'invalid converted descriptor: {d}')
         store.write('meta/' + d, raw)
-    seed_layer(store, originals, targets[0], block, missing=None, source_repository=f'https://registry-1.docker.io/{repo}')
+    seed_layer(store, originals, targets[0], block, missing=None)
     d = 'sha256:' + hashlib.sha256(manifest_bytes).hexdigest()
     store.write('manifest/' + d, manifest_bytes)
     store.write('ref/' + ref, d.encode())
@@ -109,7 +109,7 @@ def main():
     missing = f'blob/{missing_digest}/chunks/{block}/0'
     master, metadata = connection(cfg)
     with Writer(cfg['local_ip'], metadata, master) as store:
-        seed_manifest(store, turbo, cache, {'digest': warm}, block, missing, f'http://{registry(cfg)}/{repo}')
+        seed_manifest(store, turbo, cache, {'digest': warm}, block, missing)
         if store.size(missing) != -704:
             raise RuntimeError(f'expected absent chunk: {missing}')
         store.write(f'ref/{registry(cfg)}/{repo}:warm', warm.encode())

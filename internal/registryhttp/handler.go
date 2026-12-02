@@ -2,6 +2,8 @@
 package registryhttp
 
 import (
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,12 +13,13 @@ import (
 )
 
 type Handler struct {
-	repo     *catalog.Repository
-	metaSlot chan struct{}
+	repo      *catalog.Repository
+	metaSlot  chan struct{}
+	downloads *http.Client
 }
 
-func New(repo *catalog.Repository) *Handler {
-	return &Handler{repo: repo, metaSlot: make(chan struct{}, 1)}
+func New(repo *catalog.Repository, downloads *http.Client) *Handler {
+	return &Handler{repo: repo, downloads: downloads, metaSlot: make(chan struct{}, 1)}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -58,29 +61,38 @@ func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner
 		fail(w, r, 400, "NAME_INVALID")
 		return
 	}
+	stableURL := u.String()
+	u.RawQuery, u.ForceQuery = r.URL.RawQuery, r.URL.ForceQuery
+	target := u.String()
 	if strings.HasPrefix(u.Path, "/v2/") {
-		h.serveRegistry(w, r, u.Host, u.Path, u.Scheme)
-		return
+		before, _, _ := cutLast(u.Path)
+		if strings.HasSuffix(before, "/blobs") {
+			h.serveRegistry(w, r, u.Host, u.Path, target)
+			return
+		}
 	}
-	stableURL := u.Scheme + "://" + u.Host + u.EscapedPath()
 	if u.Scheme == "https" && (strings.EqualFold(u.Host, "cdn.registry.k8s.io") || strings.EqualFold(u.Host, "cdn.registry.k8s.io:443")) {
 		ref, ok := strings.CutPrefix(u.EscapedPath(), "/containers/images/")
 		if ok {
 			if d, err := digest.Parse(ref); err == nil && d.Algorithm() == digest.SHA256 {
-				h.blob(w, r, d, catalog.BlobSource{RedirectURL: stableURL})
+				h.blob(w, r, d, target)
 				return
 			}
 		}
 	}
-	d, repository, err := h.repo.ResolveBlobURL(r.Context(), stableURL)
+	d, err := h.repo.ResolveBlobURL(r.Context(), stableURL)
+	if errors.Is(err, fs.ErrNotExist) && h.downloads != nil {
+		h.forwardDownload(w, r, target)
+		return
+	}
 	if err != nil {
 		readError(w, r, err, "BLOB_UNKNOWN")
 		return
 	}
-	h.blob(w, r, d, catalog.BlobSource{RepositoryURL: repository})
+	h.blob(w, r, d, target)
 }
 
-func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path string, scheme string) {
+func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path string, target string) {
 	rest, ok := strings.CutPrefix(path, "/v2/")
 	if !ok {
 		fail(w, r, 404, "NAME_UNKNOWN")
@@ -88,7 +100,7 @@ func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path
 	}
 	repoAndKind, ref, ok := cutLast(rest)
 	repo, kind, hasRepo := cutLast(repoAndKind)
-	if !ok || !hasRepo || (kind != "manifests" && kind != "blobs") || (scheme != "" && kind != "blobs") {
+	if !ok || !hasRepo || (kind != "manifests" && kind != "blobs") || (target != "" && kind != "blobs") {
 		fail(w, r, 404, "NAME_UNKNOWN")
 		return
 	}
@@ -103,10 +115,10 @@ func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path
 			fail(w, r, 400, "DIGEST_INVALID")
 			return
 		}
-		if scheme == "" {
+		if target == "" {
 			h.metadata(w, r, d)
 		} else {
-			h.blob(w, r, d, catalog.BlobSource{RepositoryURL: scheme + "://" + ns + "/" + repo})
+			h.blob(w, r, d, target)
 		}
 		return
 	}
