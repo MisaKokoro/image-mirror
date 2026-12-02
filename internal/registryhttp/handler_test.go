@@ -340,3 +340,29 @@ func TestDownloadUsesExactTarget(t *testing.T) {
 		t.Fatal(w)
 	}
 }
+
+func TestDockerCloudFrontLayer(t *testing.T) {
+	d := digest.FromString("abcdefgh")
+	hex := d.Encoded()
+	prefix := "/registry-v2/docker/registry/v2/blobs/sha256/"
+	host := "production.cloudfront.docker.com"
+	path := prefix + hex[:2] + "/" + hex + "/data"
+	root := "blob/" + d.String() + "/"
+	s := objects{root + "info": []byte(`{"size":8}`), root + "chunks/4/0": []byte("abcd"), root + "chunks/4/1": []byte("efgh")}
+	m := registryhttp.New(catalog.New(s, 4, time.Second, nil), nil)
+	for _, origin := range []string{"https://" + host, "https://" + host + ":443"} {
+		w := request(m, "GET", "/accelerator/"+origin+path+"?Signature=test", "bytes=3-5")
+		if w.Code != 206 || w.Body.String() != "def" {
+			t.Fatal(w)
+		}
+	}
+	for _, target := range []string{
+		"https://another.example" + path, "https://" + host + ":444" + path,
+		"https://" + host + prefix + "zz/" + hex + "/data", "https://" + host + path + "/other",
+		"https://" + host + "/download?digest=" + d.String(), "http://" + host + path,
+	} {
+		if w := request(m, "GET", "/accelerator/"+target, "bytes=3-5"); w.Code != 404 {
+			t.Fatal(target, w)
+		}
+	}
+}

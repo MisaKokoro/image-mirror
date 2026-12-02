@@ -71,14 +71,9 @@ func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner
 			return
 		}
 	}
-	if u.Scheme == "https" && (strings.EqualFold(u.Host, "cdn.registry.k8s.io") || strings.EqualFold(u.Host, "cdn.registry.k8s.io:443")) {
-		ref, ok := strings.CutPrefix(u.EscapedPath(), "/containers/images/")
-		if ok {
-			if d, err := digest.Parse(ref); err == nil && d.Algorithm() == digest.SHA256 {
-				h.blob(w, r, d, target)
-				return
-			}
-		}
+	if d := redirectedBlobDigest(u); d != "" {
+		h.blob(w, r, d, target)
+		return
 	}
 	d, err := h.repo.ResolveBlobURL(r.Context(), stableURL)
 	if errors.Is(err, fs.ErrNotExist) && h.downloads != nil {
@@ -90,6 +85,41 @@ func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner
 		return
 	}
 	h.blob(w, r, d, target)
+}
+
+// Recognize only CDN object layouts where the path identifies the layer content.
+func redirectedBlobDigest(u *url.URL) digest.Digest {
+	if u.Scheme != "https" {
+		return ""
+	}
+	path := u.EscapedPath()
+	var ref string
+	switch strings.ToLower(strings.TrimSuffix(u.Host, ":443")) {
+	case "cdn.registry.k8s.io":
+		var ok bool
+		ref, ok = strings.CutPrefix(path, "/containers/images/")
+		if !ok {
+			return ""
+		}
+	case "production.cloudfront.docker.com":
+		object, ok := strings.CutPrefix(path, "/registry-v2/docker/registry/v2/blobs/sha256/")
+		if !ok {
+			return ""
+		}
+		shard, rest, _ := strings.Cut(object, "/")
+		hex, ok := strings.CutSuffix(rest, "/data")
+		if !ok || len(shard) != 2 || !strings.HasPrefix(hex, shard) {
+			return ""
+		}
+		ref = "sha256:" + hex
+	default:
+		return ""
+	}
+	d, err := digest.Parse(ref)
+	if err != nil || d.Algorithm() != digest.SHA256 {
+		return ""
+	}
+	return d
 }
 
 func (h *Handler) serveRegistry(w http.ResponseWriter, r *http.Request, ns, path string, target string) {

@@ -62,6 +62,7 @@
 | Docker `/v2/<repo>/blobs/<D>?ns=<registry>`       | config 和各层元数据包均定位到单个 `meta/<D>`。HEAD 用 Mooncake 对象长度生成 Content-Length；完整 GET 返回整个 value。元数据缺失直接报错，由预热端恢复                                     |
 | OverlayBD `/accelerator/<原始 registry blob URL>`               | 从 URL 取得协议、源仓、仓库路径和 D。读取 `blob/<D>/info` 的 `size` 字段取得 N，再用 `--chunksize` 和请求区间定位 `blob/<D>/chunks/<B>/<i>`。命中时直接返回所需字节，缺块时向请求中的源仓请求对应区间       |
 | OverlayBD `/accelerator/https://cdn.registry.k8s.io/containers/images/<D>?rid=…` | 识别该 HTTPS 主机（含显式 443）及固定路径，校验完整 SHA-256，直接用 D 取 info 和分块。按请求 Range 读取，临时查询串不参与寻址。 |
+| Docker Hub 的 `https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/<前两位>/<64位十六进制>/data` | 校验分片目录与摘要前两位一致，再按原始层 digest 和 Range 读取 Mooncake。缺块时保留完整签名 URL 补读。 |
 | 其他非标准下载 URL | 若部署登记了稳定 URL 到 digest 的映射，可使用该映射。没有映射时向请求携带的完整下载 URL 直接转发 Range。只在主机和路径能唯一标识对象时使用忽略查询串的映射。 |
 
 
