@@ -14,7 +14,7 @@ STATE = ROOT / 'state'
 OPTIONS = ROOT / 'options.json'
 MAX_CHUNK_SIZE = 16 << 20
 DEFAULTS = dict(master='', metadata='', local_ip='127.0.0.1', mooncake_lib_dir='',
-                chunk_size=262144, timeout='10s', tcmu_proxy='', docker_proxy='http://127.0.0.1:7890',
+                chunk_size=262144, timeout='10s', tcmu_proxy='', tcmu_registry_url=False, docker_proxy='http://127.0.0.1:7890',
                 local_port_base=22401, mirror_listen_host='127.0.0.1', mirror_port=22408,
                 registry_listen_host='127.0.0.1', registry_port=22406, api_port=22407, device_tenant=58)
 
@@ -144,7 +144,8 @@ def generate(c, *, refresh_hosts=True):
         'gzipCacheConfig': {'enable': True, 'cacheDir': str(ROOT/'data/gzipcache'), 'cacheSizeGB': 1},
         'credentialConfig': {'mode': 'file', 'path': str(CONFIG/'credentials.json')},
         'ioEngine': 0, 'download': {'enable': False}, 'enableAudit': False,
-        'p2pConfig': {'enable': True, 'address': accelerator_url(c)}, 'registryFsVersion': 'v2',
+        'p2pConfig': {'enable': True, 'address': accelerator_url(c),
+                      **({'useRegistryUrl': True} if c['tcmu_registry_url'] else {})}, 'registryFsVersion': 'v2',
         'serviceConfig': {'enable': True, 'address': f"http://127.0.0.1:{c['api_port']}"}})
     save(CONFIG/'snapshotter.json', {
         'root': str(ROOT/'data/snapshotter'), 'address': str(STATE/'snapshotter.sock'),

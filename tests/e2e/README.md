@@ -93,6 +93,17 @@
 
 脚本用于已准备好 ARM64 软件包和测试镜像的联调目录。bin/ 下需有 image-mirror、两套官方组件和包内运行时。预热脚本使用 Mooncake Python SDK 的 hard pin 和 upsert_from；可以安装对应版本的 wheel，也可使用验证机已有的 build-mooncake/mooncake-integration 扩展。本地 Mooncake 程序、SDK 及补充的 turboOCI gzip fixture 使用验证机父目录下的构建和数据。三个容器用例分别校验从源仓拉取的 BusyBox、预热的 turboOCI 镜像以及由源仓提供的原始 OCI 镜像。重复运行会复用 Docker 与 OverlayBD 本地缓存。
 
+## 将首次探测和读块统一发送到 image-mirror
+
+在定制 OverlayBD v1.0.18 分支 `feat/registry-url-accelerator` 中，`p2pConfig.useRegistryUrl` 默认为 false。测试目录须将该分支编译出的 `overlaybd-tcmu` 安装为 `bin/overlaybd-tcmu-registry-url`。停止套件后执行：
+
+```sh
+./test.sh init --tcmu-registry-url --tcmu-proxy ''
+./test.sh start
+```
+
+启用后，RegistryFS v2 首次取大小时向 `/accelerator/https://<registry>/v2/<repo>/blobs/<digest>` 请求 `Range: bytes=0-0`，后续 Range 使用同一地址。代理从 Mooncake 取 info 和分块；缺块时由代理处理源仓鉴权和重定向。私有仓库缺块回源需要为 image-mirror 配置源仓凭据。该模式要求 accelerator 可用，失败时由 TCMU 向上层报告读错误。停止套件后可用 `./test.sh init --no-tcmu-registry-url --tcmu-proxy http://127.0.0.1:7890` 选回官方二进制和原有链路。
+
 ## TCMU 首次源仓探测使用出站代理
 
 在已停止的套件执行 `./test.sh init --tcmu-proxy http://127.0.0.1:7890`，再执行 `./test.sh start`。设置保存在 `options.json`，使用 `./test.sh init --tcmu-proxy ''` 可恢复直连。测试机已在套件 `lib/` 备好 proxychains-ng 4.17 的 `libproxychains4.so`。其他机器可安装系统库，或将同架构的库放入套件 `lib/`。

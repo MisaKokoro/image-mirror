@@ -62,10 +62,14 @@ def tcmu_environment(c, env):
     return dict(env, LD_PRELOAD=preload, PROXYCHAINS_CONF_FILE=str(CONFIG/'tcmu-proxychains.conf'))
 
 
+def tcmu_binary(c):
+    return ROOT/'bin'/('overlaybd-tcmu-registry-url' if c['tcmu_registry_url'] else 'overlaybd-tcmu')
+
+
 def doctor(c):
     tcmu_environment(c, environment(c))
     required = ['bin/'+name for name in ('docker', 'dockerd', 'containerd', 'ctr', 'runc',
-                'containerd-shim-runc-v2', 'overlaybd-tcmu', 'overlaybd-snapshotter', 'registry', 'image-mirror')]
+                'containerd-shim-runc-v2', tcmu_binary(c).name, 'overlaybd-snapshotter', 'registry', 'image-mirror')]
     if not c['master']:
         required.extend(str(BASE/'build-mooncake/mooncake-store/src'/n) for n in ('mooncake_master','mooncake_client'))
     for path in required:
@@ -74,7 +78,7 @@ def doctor(c):
     for tool in ('mount', 'umount', 'ldd'):
         if not shutil.which(tool):
             raise ValueError('缺少工具 '+tool)
-    for name in ('image-mirror', 'overlaybd-tcmu'):
+    for name in ('image-mirror', tcmu_binary(c).name):
         out = subprocess.check_output(['ldd', ROOT/'bin'/name], env=environment(c), text=True)
         if 'not found' in out:
             raise ValueError(out)
@@ -113,7 +117,7 @@ def start_clients(c, env):
     bind()
     spawn('registry',[ROOT/'bin/registry','serve',CONFIG/'registry.yml'],env,
           lambda: http_ready('http://'+registry(c)+'/v2/'))
-    spawn('tcmu',[ROOT/'bin/overlaybd-tcmu',CONFIG/'overlaybd.json'],tcmu_environment(c, env),
+    spawn('tcmu',[tcmu_binary(c),CONFIG/'overlaybd.json'],tcmu_environment(c, env),
           lambda: tcp_ready(c['api_port']))
     spawn('snapshotter',[ROOT/'bin/overlaybd-snapshotter',CONFIG/'snapshotter.json'],env,
           lambda: (STATE/'snapshotter.sock').is_socket())
@@ -130,7 +134,7 @@ def start(c):
     doctor(c)
     for p in Path('/proc').glob('[0-9]*/comm'):
         try:
-            if p.read_text().strip() == 'overlaybd-tcmu':
+            if p.read_text().strip() in ('overlaybd-tcmu', 'overlaybd-tcmu-registry-url'[:15]):
                 raise RuntimeError(f'同机已有 TCMU 进程 {p.parent.name}')
         except (FileNotFoundError, ProcessLookupError):
             pass
@@ -165,6 +169,8 @@ def main():
     sub = parser.add_subparsers(dest='action', required=True)
     init = sub.add_parser('init',help='生成或更新 image-mirror 和客户端配置')
     init.add_argument('--local-mooncake',action='store_true',help='启动和管理本目录专用的本机 Mooncake')
+    init.add_argument('--tcmu-registry-url', action=argparse.BooleanOptionalAction, default=None,
+                      help='使用定制 TCMU，将首次和后续 Range 统一发往原始 registry URL 对应的 accelerator 入口')
     add_chunksize(init)
     for key,helptext in {
         'master':'外部 Mooncake master，host:port', 'metadata':'外部 metadata URL',
