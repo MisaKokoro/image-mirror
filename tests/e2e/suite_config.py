@@ -4,6 +4,7 @@ import ipaddress
 import json
 import os
 import re
+from urllib.parse import urlsplit
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -13,7 +14,7 @@ STATE = ROOT / 'state'
 OPTIONS = ROOT / 'options.json'
 MAX_CHUNK_SIZE = 16 << 20
 DEFAULTS = dict(master='', metadata='', local_ip='127.0.0.1', mooncake_lib_dir='',
-                chunk_size=262144, timeout='10s', docker_proxy='http://127.0.0.1:7890',
+                chunk_size=262144, timeout='10s', tcmu_proxy='', docker_proxy='http://127.0.0.1:7890',
                 local_port_base=22401, mirror_listen_host='127.0.0.1', mirror_port=22408,
                 registry_listen_host='127.0.0.1', registry_port=22406, api_port=22407, device_tenant=58)
 
@@ -68,7 +69,25 @@ def connection(c):
             c['metadata'] or f'http://127.0.0.1:{p+3}/metadata')
 
 
+def tcmu_proxy_config(c):
+    url = urlsplit(c['tcmu_proxy'])
+    if (url.scheme != 'http' or url.username is not None or url.path not in ('', '/')
+            or url.query or url.fragment or not url.port):
+        raise ValueError('--tcmu-proxy 需要 http://IPv4:端口')
+    host = ipaddress.IPv4Address(url.hostname)
+    bypass = ['127.0.0.0/255.0.0.0', '[::1]/128']
+    for name in ('mirror_listen_host', 'registry_listen_host'):
+        addr = ipaddress.IPv4Address(c[name])
+        if not addr.is_unspecified and not addr.is_loopback:
+            bypass.append(f'{addr}/255.255.255.255')
+    return '\n'.join(['strict_chain', 'proxy_dns', *('localnet '+net for net in dict.fromkeys(bypass)),
+                      'tcp_read_time_out 10000', 'tcp_connect_time_out 5000',
+                      '[ProxyList]', f'http {host} {url.port}', ''])
+
+
 def validate(c):
+    if c['tcmu_proxy']:
+        tcmu_proxy_config(c)
     for name in ['local_ip', 'mirror_listen_host', 'registry_listen_host']:
         ipaddress.IPv4Address(c[name])
     if bool(c['master']) != bool(c['metadata']):
@@ -104,6 +123,8 @@ def generate(c, *, refresh_hosts=True):
     for name in ['config/client', 'logs', 'results', 'state', 'data/cache', 'data/gzipcache',
                  'data/docker', 'data/containerd', 'data/snapshotter', 'data/mooncake']:
         (ROOT/name).mkdir(parents=True, exist_ok=True)
+    if c['tcmu_proxy']:
+        (CONFIG/'tcmu-proxychains.conf').write_text(tcmu_proxy_config(c))
     source, mirror = registry(c), mirror_url(c)
     master, metadata = connection(c)
     save(CONFIG/'image-mirror.json', dict(master=master, metadata=metadata, local=c['local_ip'],

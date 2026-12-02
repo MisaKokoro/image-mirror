@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Manage the image-mirror test stack belonging to this directory."""
 import argparse
+from ctypes.util import find_library
 import fcntl
 import json
 import os
@@ -50,7 +51,19 @@ def tcp_ready(port):
         return True
 
 
+def tcmu_environment(c, env):
+    if not c['tcmu_proxy']:
+        return env
+    bundled = ROOT/'lib/libproxychains4.so'
+    library = str(bundled) if bundled.is_file() else find_library('proxychains4')
+    if not library:
+        raise ValueError('--tcmu-proxy 需要 proxychains-ng 的 libproxychains4.so，可放在测试目录 lib/ 下')
+    preload = ' '.join(filter(None, [library, env.get('LD_PRELOAD')]))
+    return dict(env, LD_PRELOAD=preload, PROXYCHAINS_CONF_FILE=str(CONFIG/'tcmu-proxychains.conf'))
+
+
 def doctor(c):
+    tcmu_environment(c, environment(c))
     required = ['bin/'+name for name in ('docker', 'dockerd', 'containerd', 'ctr', 'runc',
                 'containerd-shim-runc-v2', 'overlaybd-tcmu', 'overlaybd-snapshotter', 'registry', 'image-mirror')]
     if not c['master']:
@@ -100,7 +113,8 @@ def start_clients(c, env):
     bind()
     spawn('registry',[ROOT/'bin/registry','serve',CONFIG/'registry.yml'],env,
           lambda: http_ready('http://'+registry(c)+'/v2/'))
-    spawn('tcmu',[ROOT/'bin/overlaybd-tcmu',CONFIG/'overlaybd.json'],env,lambda: tcp_ready(c['api_port']))
+    spawn('tcmu',[ROOT/'bin/overlaybd-tcmu',CONFIG/'overlaybd.json'],tcmu_environment(c, env),
+          lambda: tcp_ready(c['api_port']))
     spawn('snapshotter',[ROOT/'bin/overlaybd-snapshotter',CONFIG/'snapshotter.json'],env,
           lambda: (STATE/'snapshotter.sock').is_socket())
     spawn('containerd',[ROOT/'bin/containerd','--config',CONFIG/'containerd.toml'],env,
@@ -155,6 +169,7 @@ def main():
     for key,helptext in {
         'master':'外部 Mooncake master，host:port', 'metadata':'外部 metadata URL',
         'local_ip':'SDK 使用的本机 IP', 'mooncake_lib_dir':'SDK 动态库搜索路径，可用冒号分隔',
+        'tcmu_proxy':'TCMU 进程出站 HTTP CONNECT 代理，格式 http://IPv4:端口，默认直连',
         'docker_proxy':'测试 dockerd 与 mirror 的 HTTP/HTTPS 出站代理，默认 http://127.0.0.1:7890',
         'timeout':'image-mirror 单次读取超时，如 10s', 'mirror_listen_host':'代理监听 IPv4 地址',
         'mirror_port':'代理 HTTP 端口', 'registry_listen_host':'源仓监听 IPv4 地址',

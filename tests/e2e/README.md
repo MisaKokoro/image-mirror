@@ -83,6 +83,7 @@
 | `--chunksize`（兼容 `--chunk-size`） | 代理和预热端共享的块大小，默认 256 KiB。接受字节整数或 KiB、MiB 后缀，范围为 1 字节至 16 MiB |
 | `--mirror-listen-host`、`--mirror-port`、`--timeout` | image-mirror 监听地址、端口和单次读取超时 |
 | `--registry-listen-host`、`--registry-port` | 测试源仓监听地址与端口 |
+| `--tcmu-proxy` | TCMU 出站 HTTP CONNECT 代理，如 `http://127.0.0.1:7890`，默认直连 |
 | `--docker-proxy` | 测试 dockerd 与 mirror 的公网代理（mirror 优先使用现有代理环境变量），默认 `http://127.0.0.1:7890` |
 | `--api-port`、`--device-tenant` | 官方 TCMU 的本地服务端口与 snapshotter 设备 tenant |
 | `--master`、`--metadata`、`--local-ip`、`--mooncake-lib-dir` | 外部集群和 SDK 客户端配置 |
@@ -91,6 +92,12 @@
 `init` 生成 `config/image-mirror.json`、客户端配置、测试源仓配置及 `config/etc-docker/certs.d/` 下的 hosts.toml。`start` 按已保存的选项重新生成服务配置，已有 hosts.toml 保留手动编辑。再次执行 init 会按参数重新生成默认和测试源仓的 hosts.toml。`doctor` 检查组件、动态库和 dockerd 配置。`stop` 使用记录的 PID 和进程启动时间定位本目录的进程。验证输出位于 `results/`，组件日志位于 `logs/`。
 
 脚本用于已准备好 ARM64 软件包和测试镜像的联调目录。bin/ 下需有 image-mirror、两套官方组件和包内运行时。预热脚本使用 Mooncake Python SDK 的 hard pin 和 upsert_from；可以安装对应版本的 wheel，也可使用验证机已有的 build-mooncake/mooncake-integration 扩展。本地 Mooncake 程序、SDK 及补充的 turboOCI gzip fixture 使用验证机父目录下的构建和数据。三个容器用例分别校验从源仓拉取的 BusyBox、预热的 turboOCI 镜像以及由源仓提供的原始 OCI 镜像。重复运行会复用 Docker 与 OverlayBD 本地缓存。
+
+## TCMU 首次源仓探测使用出站代理
+
+在已停止的套件执行 `./test.sh init --tcmu-proxy http://127.0.0.1:7890`，再执行 `./test.sh start`。设置保存在 `options.json`，使用 `./test.sh init --tcmu-proxy ''` 可恢复直连。测试机已在套件 `lib/` 备好 proxychains-ng 4.17 的 `libproxychains4.so`。其他机器可安装系统库，或将同架构的库放入套件 `lib/`。
+
+启动器仅为官方 TCMU 进程加载 proxychains-ng，并将配置写到 `config/tcmu-proxychains.conf`。源仓探测和鉴权等远端 TCP 连接经 CONNECT 代理，回环地址及套件明确配置的 mirror、registry 地址直连。首次打开层可用 `grep -F '[proxychains] Strict chain' logs/tcmu.log | tail` 查看出站连接；`logs/overlaybd.log` 中的 `p2p_url` 表示随后进入 accelerator。此方式保留原始镜像引用和 TLS，在该官方二进制上域名也可能先经主机 DNS 解析，出站连接日志可显示目标 IP。
 
 ## 按原始镜像名转换并预热
 
