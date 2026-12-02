@@ -37,7 +37,7 @@ Docker 客户端负责展开短名。在配置了 hosts.toml 的 Docker 28.5.2 �
 
 manifest 支持按 tag 或 digest 的 GET/HEAD。tag 映射或 manifest 读取失败（含缺失、超时、内容损坏）统一返回 404 MANIFEST_UNKNOWN，由客户端 resolver 尝试原 registry。
 
-Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UNKNOWN，存储异常或摘要损坏返回 503。OverlayBD 的原始层入口解析内嵌 URL，以 info 的 size 生成带数字总长的 Content-Range，按块读取所需区间。对于 Kubernetes CDN 的 HTTPS 路径 `cdn.registry.k8s.io/containers/images/sha256:<hex>`，直接从路径提取 digest，忽略临时查询参数。缺块时向 `/accelerator/` 后的完整 URL 请求所缺区间，保留转义路径和查询串，忽略旧 info 或 URL 映射里的源仓字段。未登记且无法定位 digest 的下载 URL 在允许列表内可直接转发。缺 info 时向同一地址获取层大小（registry HEAD，签名下载 URL 使用首字节 GET）。回源响应必须是长度和区间均正确的 206。返回部分数据后出错会中断传输。
+Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UNKNOWN，存储异常或摘要损坏返回 503。OverlayBD 的原始层入口解析内嵌 URL，以 info 的 size 生成带数字总长的 Content-Range，按块读取所需区间。对于 Kubernetes CDN 的 HTTPS 路径 `cdn.registry.k8s.io/containers/images/sha256:<hex>`，直接从路径提取 digest，忽略临时查询参数。缺块时向 `/accelerator/` 后的完整 URL 请求所缺区间，保留转义路径和查询串，忽略旧 info 或 URL 映射里的源仓字段。未登记且无法定位 digest 的下载 URL 可直接转发。缺 info 时向同一地址获取层大小（registry HEAD，签名下载 URL 使用首字节 GET）。回源响应必须是长度和区间均正确的 206。返回部分数据后出错会中断传输。
 
 ## 构建与运行
 
@@ -51,13 +51,12 @@ export CGO_LDFLAGS="-L$sdk_root/build-mooncake/mooncake-store/src/shared"
 export LD_LIBRARY_PATH="$sdk_root/build-mooncake/mooncake-store/src/shared:$sdk_root/build-mooncake/mooncake-common:$sdk_root/deps/mooncake/root/usr/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 go build -tags mooncake -o image-mirror .
 ./image-mirror -listen "$MIRROR_LISTEN" -master "$MOONCAKE_MASTER" \
-  -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP" --chunksize 256KiB \
-  --origin-registries https://registry-1.docker.io,https://docker.io
+  -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP" --chunksize 256KiB
 ```
 
 `--chunksize` 默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
 
-`--origin-registries` 列出允许回源的协议和主机（含端口），默认留空时仅服务缓存命中。测试套件自动加入本机 registry。测试套件可通过 `init --origin-registries https://registry.k8s.io,https://cdn.registry.k8s.io` 追加允许的源仓和下载目标。代理只向允许的源仓使用进程的 Docker 凭证。
+缺块时使用 OverlayBD 请求携带的 HTTP(S) 下载地址，可跟随重定向。只有发往原 registry 的 blob 请求使用对应的 registry 凭证。
 
 `-local` 是 SDK 客户端可达的本机地址。`-listen` 默认为 `127.0.0.1:5000`。普通协议测试可直接执行 `go test -race ./...`。
 

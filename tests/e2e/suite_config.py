@@ -13,7 +13,7 @@ STATE = ROOT / 'state'
 OPTIONS = ROOT / 'options.json'
 MAX_CHUNK_SIZE = 16 << 20
 DEFAULTS = dict(master='', metadata='', local_ip='127.0.0.1', mooncake_lib_dir='',
-                origin_registries='', chunk_size=262144, timeout='10s', docker_proxy='http://127.0.0.1:7890',
+                chunk_size=262144, timeout='10s', docker_proxy='http://127.0.0.1:7890',
                 local_port_base=22401, mirror_listen_host='127.0.0.1', mirror_port=22408,
                 registry_listen_host='127.0.0.1', registry_port=22406, api_port=22407, device_tenant=58)
 
@@ -107,8 +107,7 @@ def generate(c, *, refresh_hosts=True):
     source, mirror = registry(c), mirror_url(c)
     master, metadata = connection(c)
     save(CONFIG/'image-mirror.json', dict(master=master, metadata=metadata, local=c['local_ip'],
-         listen=f"{c['mirror_listen_host']}:{c['mirror_port']}", timeout=c['timeout'], chunksize=c['chunk_size'],
-         **{'origin-registries': ','.join(filter(None, ['http://' + source, c['origin_registries']]))}))
+         listen=f"{c['mirror_listen_host']}:{c['mirror_port']}", timeout=c['timeout'], chunksize=c['chunk_size']))
     hosts = CONFIG/'etc-docker'/'certs.d'
     entry = f'[host."{mirror}"]\n  capabilities = ["pull", "resolve"]\n'
     for name, text in [('_default', entry), (source, f'server = "http://{source}"\n'+entry)]:

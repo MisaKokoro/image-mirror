@@ -1,14 +1,11 @@
 package registryhttp
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
-
-	"github.com/MisaKokoro/image-mirror/internal/upstream"
 )
 
 // forwardDownload relays one request for an opaque URL with no registered digest.
@@ -25,11 +22,7 @@ func (h *Handler) forwardDownload(w http.ResponseWriter, r *http.Request, target
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := h.downloads.Do(req)
 	if err != nil {
-		if errors.Is(err, upstream.ErrOriginDenied) {
-			fail(w, r, 404, "BLOB_UNKNOWN")
-		} else {
-			fail(w, r, 502, "UNAVAILABLE")
-		}
+		fail(w, r, 502, "UNAVAILABLE")
 		return
 	}
 	defer resp.Body.Close()

@@ -60,15 +60,15 @@
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | Docker `/v2/<repo>/manifests/<tag>?ns=<registry>` | 用 ns 和 repo 拼出 R，查 `ref/<R>:<tag>`，再查 `manifest/<M>`。按 digest 请求时直接查 manifest。对有效请求，映射或 manifest 读取失败返回 `404 MANIFEST_UNKNOWN`，由 Docker 尝试源仓 |
 | Docker `/v2/<repo>/blobs/<D>?ns=<registry>`       | config 和各层元数据包均定位到单个 `meta/<D>`。HEAD 用 Mooncake 对象长度生成 Content-Length；完整 GET 返回整个 value。元数据缺失直接报错，由预热端恢复                                     |
-| OverlayBD `/accelerator/<原始 registry blob URL>`               | 从 URL 取得协议、源仓、仓库路径和 D。读取 `blob/<D>/info` 的 `size` 字段取得 N，再用 `--chunksize` 和请求区间定位 `blob/<D>/chunks/<B>/<i>`。命中时直接返回所需字节，缺块时向可信源仓请求对应区间       |
+| OverlayBD `/accelerator/<原始 registry blob URL>`               | 从 URL 取得协议、源仓、仓库路径和 D。读取 `blob/<D>/info` 的 `size` 字段取得 N，再用 `--chunksize` 和请求区间定位 `blob/<D>/chunks/<B>/<i>`。命中时直接返回所需字节，缺块时向请求中的源仓请求对应区间       |
 | OverlayBD `/accelerator/https://cdn.registry.k8s.io/containers/images/<D>?rid=…` | 识别该 HTTPS 主机（含显式 443）及固定路径，校验完整 SHA-256，直接用 D 取 info 和分块。按请求 Range 读取，临时查询串不参与寻址。 |
-| 其他非标准下载 URL | 若部署登记了稳定 URL 到 digest 的映射，可使用该映射。没有映射时向允许的完整下载 URL 直接转发 Range。只在主机和路径能唯一标识对象时使用忽略查询串的映射。 |
+| 其他非标准下载 URL | 若部署登记了稳定 URL 到 digest 的映射，可使用该映射。没有映射时向请求携带的完整下载 URL 直接转发 Range。只在主机和路径能唯一标识对象时使用忽略查询串的映射。 |
 
 
 
 Docker 负责展开短名。例如镜像站收到 `/v2/library/ubuntu/manifests/latest?ns=docker.io`，对应 `ref/docker.io/library/ubuntu:latest`。直接 Registry V2 请求需要明确的源仓；代理不补默认仓库或 `library/`。对于普通 OCI 镜像在 Docker blob 入口的独立加速策略，本文只约定上述 turboOCI 发布流程。
 
-**缺块使用本次请求的下载地址。** 识别出 D 后，按原有布局读取命中块；缺块时以原始转义路径和原始查询串向同一 URL 请求缺失区间。标准 registry blob URL 支持 registry 鉴权；CDN 下载直接使用本次 URL 携带的授权信息。若 URL 无法识别 D 且没有已登记的映射，向允许的目标转发本次 GET/HEAD 及 Range，跳过 Mooncake 数据块。下载端点（包括后续 HTTP 重定向的目标）须配置在 `--origin-registries` 允许列表中。获取数据时保留查询参数，包括顺序、重复参数与转义。临时 URL 失效时本次补读失败，重试需要客户端提供有效的下载 URL。URL 映射只用来识别 digest，回源不使用映射中的仓库。成功补读的字节不回写 Mooncake。
+**缺块使用本次请求的下载地址。** 识别出 D 后，按原有布局读取命中块；缺块时以原始转义路径和原始查询串向同一 URL 请求缺失区间。标准 registry blob URL 支持 registry 鉴权；CDN 下载直接使用本次 URL 携带的授权信息。若 URL 无法识别 D 且没有已登记的映射，向该 URL转发本次 GET/HEAD 及 Range，跳过 Mooncake 数据块。代理跟随 HTTP 重定向，下载主机由请求 URL 和重定向响应决定。获取数据时保留查询参数，包括顺序、重复参数与转义。临时 URL 失效时本次补读失败，重试需要客户端提供有效的下载 URL。URL 映射只用来识别 digest，回源不使用映射中的仓库。成功补读的字节不回写 Mooncake。
 
 **OverlayBD 的首字节探测必须返回数字总长。** 已在启用 `p2pConfig` 的官方 TCMU v1.0.18 验证过：`bytes 0-0/*` 导致远端层打开失败。对总长 28,738,093 字节的层，正确响应为：
 
@@ -78,7 +78,7 @@ Content-Range: bytes 0-0/28738093
 Content-Length: 1
 ```
 
-代理可按 D 缓存已校验的 N，连续 Range 请求复用该长度。HEAD、后缀 Range（如 `bytes=-4096`）和越界判断使用同一个 N。若原始层 info 缺失，可从请求指向的可信源仓通过 HEAD 或带数字总长的 Range 响应获取 N。起点有效而终点超界时截到末尾；起点超界时返回 `416` 和 `Content-Range: bytes */N`。代理校验回源区间、总长及响应长度，已发送部分数据后发生错误则中断响应。回源目标通过代理参数 `--origin-registries` 配置，使用逗号分隔的 `scheme://host[:port]`。测试套件自动加入本机源仓。留空时仅能服务缓存命中。
+代理可按 D 缓存已校验的 N，连续 Range 请求复用该长度。HEAD、后缀 Range（如 `bytes=-4096`）和越界判断使用同一个 N。若原始层 info 缺失，可从请求指向的源仓通过 HEAD 或带数字总长的 Range 响应获取 N。起点有效而终点超界时截到末尾；起点超界时返回 `416` 和 `Content-Range: bytes */N`。代理校验回源区间、总长及响应长度，已发送部分数据后发生错误则中断响应。
 
 ## 5. 保持 V1 时的切换边界
 

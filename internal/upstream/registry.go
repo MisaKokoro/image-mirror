@@ -26,8 +26,6 @@ type originClient struct {
 	download bool
 }
 
-type Origins map[string]bool
-
 func originKey(u *url.URL) string {
 	host := strings.ToLower(u.Host)
 	if u.Scheme == "https" {
@@ -39,67 +37,52 @@ func originKey(u *url.URL) string {
 	return u.Scheme + "://" + host
 }
 
-func AllowedOrigins(list string) (Origins, error) {
-	allowed := Origins{}
-	if list == "" {
-		return allowed, nil
-	}
-	for _, entry := range strings.Split(list, ",") {
-		u, err := url.Parse(strings.TrimSpace(entry))
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
-			return nil, fmt.Errorf("invalid origin %q", entry)
-		}
-		allowed[originKey(u)] = true
-	}
-	return allowed, nil
-}
+// Downloads may follow redirects to a different host. Keep the credentials
+// and referring URL of the preceding request out of that request.
+type downloadTransport struct{}
 
-var ErrOriginDenied = errors.New("download origin is not configured")
-
-// RoundTrip checks every anonymous download hop, including HTTP redirects.
-func (o Origins) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.User != nil || !o[originKey(req.URL)] {
-		return nil, ErrOriginDenied
-	}
-	return http.DefaultTransport.RoundTrip(req)
-}
-
-// A registry may redirect a blob GET to a signed download URL. Authenticate
-// only requests to the original registry and check each other destination.
-type registryTransport struct {
-	origin   string
-	registry http.RoundTripper
-	allowed  Origins
-}
-
-func (t registryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func (downloadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.User != nil {
-		return nil, ErrOriginDenied
-	}
-	if originKey(req.URL) == t.origin {
-		return t.registry.RoundTrip(req)
+		return nil, errors.New("download URL contains user information")
 	}
 	download := req.Clone(req.Context())
 	download.Header.Del("Authorization")
 	download.Header.Del("Cookie")
 	download.Header.Del("Referer")
-	return t.allowed.RoundTrip(download)
+	return http.DefaultTransport.RoundTrip(download)
 }
 
-func (o Origins) DownloadClient(timeout time.Duration) *http.Client {
-	return &http.Client{Transport: o, Timeout: timeout}
+// A registry may redirect a blob GET to a signed download URL. Authenticate
+// only requests to the original registry.
+type registryTransport struct {
+	origin   string
+	registry http.RoundTripper
+}
+
+func (t registryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.User != nil {
+		return nil, errors.New("download URL contains user information")
+	}
+	if originKey(req.URL) == t.origin {
+		return t.registry.RoundTrip(req)
+	}
+	return downloadTransport{}.RoundTrip(req)
+}
+
+func DownloadClient(timeout time.Duration) *http.Client {
+	return &http.Client{Transport: downloadTransport{}, Timeout: timeout}
 }
 
 // Open preserves the exact request URL. Registry credentials are resolved only for a registry blob path.
-func (o Origins) Open(ctx context.Context, raw string, d digest.Digest) (catalog.RangeReader, error) {
+func Open(ctx context.Context, raw string, d digest.Digest) (catalog.RangeReader, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || !o[originKey(u)] {
-		return nil, ErrOriginDenied
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return nil, errors.New("invalid HTTP download URL")
 	}
 	path, registry := strings.CutPrefix(u.Path, "/v2/")
 	repository, blob := strings.CutSuffix(path, "/blobs/"+d.String())
 	if !registry || !blob {
-		return &originClient{url: raw, client: o.DownloadClient(0), download: true}, nil
+		return &originClient{url: raw, client: DownloadClient(0), download: true}, nil
 	}
 	opts := []name.Option{}
 	if u.Scheme == "http" {
@@ -122,7 +105,7 @@ func (o Origins) Open(ctx context.Context, raw string, d digest.Digest) (catalog
 	if err != nil {
 		return nil, err
 	}
-	return &originClient{url: raw, client: &http.Client{Transport: registryTransport{origin: originKey(u), registry: rt, allowed: o}}}, nil
+	return &originClient{url: raw, client: &http.Client{Transport: registryTransport{origin: originKey(u), registry: rt}}}, nil
 }
 
 func (o *originClient) Size(ctx context.Context) (int64, error) {

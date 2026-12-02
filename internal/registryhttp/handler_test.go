@@ -37,12 +37,8 @@ func (s objects) Size(ctx context.Context, key string) (int64, error) {
 	return int64(len(b)), err
 }
 
-func newMirror(s objects, timeout time.Duration, allow ...string) http.Handler {
-	origins, err := upstream.AllowedOrigins(strings.Join(allow, ","))
-	if err != nil {
-		panic(err)
-	}
-	return registryhttp.New(catalog.New(s, 4, timeout, origins.Open), origins.DownloadClient(timeout))
+func newMirror(s objects, timeout time.Duration) http.Handler {
+	return registryhttp.New(catalog.New(s, 4, timeout, upstream.Open), upstream.DownloadClient(timeout))
 }
 
 func request(m http.Handler, method, path, span string) *httptest.ResponseRecorder {
@@ -174,7 +170,7 @@ func TestMixedOrigin(t *testing.T) {
 	defer origin.Close()
 	root := "blob/" + d + "/"
 	s := objects{root + "info": []byte(fmt.Sprintf(`{"size":10,"chunkSize":4,"origin":"%s/team/demo"}`, origin.URL)), root + "chunks/4/0": []byte("0123"), root + "chunks/4/2": []byte("89")}
-	m := newMirror(s, 3*time.Second, origin.URL)
+	m := newMirror(s, 3*time.Second)
 	w := request(m, "GET", "/accelerator/"+origin.URL+path, "bytes=2-8")
 	if w.Code != 206 || w.Body.String() != "2345678" || fmt.Sprint(requests) != "[bytes=4-7]" {
 		t.Fatalf("response=%v body=%s upstream=%v", w.Code, w.Body, requests)
@@ -217,7 +213,7 @@ func TestSharedBlobUsesRequestRepository(t *testing.T) {
 		}))
 		defer origin.Close()
 
-		m = newMirror(s, time.Second, origin.URL)
+		m = newMirror(s, time.Second)
 		alias := fmt.Sprintf("%s/object%d", origin.URL, i)
 		s["url/"+digest.FromString(alias).String()] = []byte(fmt.Sprintf(`{"digest":%q,"sourceRepositoryURL":%q}`, d, origin.URL+"/team/demo"))
 		for _, target := range []string{"/accelerator/" + origin.URL + path, "/accelerator/" + alias} {
@@ -266,7 +262,7 @@ func TestMissingBlobLayout(t *testing.T) {
 	}))
 	defer origin.Close()
 	s := objects{}
-	m := newMirror(s, time.Second, origin.URL)
+	m := newMirror(s, time.Second)
 	target := "/accelerator/" + origin.URL + path
 	w := request(m, "GET", target, "bytes=-4")
 	if w.Code != 206 || w.Body.String() != "6789" || w.Header().Get("Content-Range") != "bytes 6-9/10" ||
@@ -319,7 +315,7 @@ func TestDownloadUsesExactTarget(t *testing.T) {
 	store := objects{root + "info": []byte(`{"size":10,"sourceRepositoryURL":"https://ignored.invalid/repo"}`), root + "chunks/4/0": []byte("0123"), root + "chunks/4/2": []byte("89")}
 	path := "/object%2Ftest"
 	target := srv.URL + path
-	m := newMirror(store, time.Second, srv.URL)
+	m := newMirror(store, time.Second)
 	for _, mapped := range []bool{false, true} {
 		wanted := "bytes=2-8"
 		if mapped {
@@ -341,10 +337,6 @@ func TestDownloadUsesExactTarget(t *testing.T) {
 	}
 	w := request(m, "GET", "/accelerator/https://cdn.registry.k8s.io/containers/images/"+d+"?rid=test", "bytes=0-1")
 	if w.Code != 206 || w.Body.String() != "01" {
-		t.Fatal(w)
-	}
-	w = request(m, "GET", "/accelerator/https://cdn.registry.k8s.io/containers/images/"+d+"?rid=test", "bytes=4-6")
-	if w.Code != 503 {
 		t.Fatal(w)
 	}
 }

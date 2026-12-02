@@ -73,7 +73,6 @@
 | `--chunksize`（兼容 `--chunk-size`） | 代理和预热端共享的块大小，默认 256 KiB。接受字节整数或 KiB、MiB 后缀，范围为 1 字节至 16 MiB |
 | `--mirror-listen-host`、`--mirror-port`、`--timeout` | image-mirror 监听地址、端口和单次读取超时 |
 | `--registry-listen-host`、`--registry-port` | 测试源仓监听地址与端口 |
-| `--origin-registries` | 额外允许的 registry 与 CDN 下载端点，如 `https://registry.k8s.io,https://cdn.registry.k8s.io`，多个值用逗号分隔 |
 | `--docker-proxy` | 测试 dockerd 与 mirror 的公网代理（mirror 优先使用现有代理环境变量），默认 `http://127.0.0.1:7890` |
 | `--api-port`、`--device-tenant` | 官方 TCMU 的本地服务端口与 snapshotter 设备 tenant |
 | `--master`、`--metadata`、`--local-ip`、`--mooncake-lib-dir` | 外部集群和 SDK 客户端配置 |
