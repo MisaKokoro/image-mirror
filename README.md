@@ -29,7 +29,7 @@
 | `blob/<digest>/chunks/<B>/<i>` | 原始压缩层的第 i 块，B 是十进制字节数。块号从 0 开始，尾块保留实际长度 |
 | `url/<sha256-digest>` | 可选重定向映射。摘要输入为 `scheme://host/escaped-path`，value 为 digest，兼容带 digest 的历史 JSON 对象 |
 
-预热端校验 manifest、config、元数据包和目标层的摘要，用 hard pin 保留 ref、manifest、meta 和 info，最后通过 upsert 发布 tag。索引及其子 manifest 分别存储。原始层按 `--chunksize` 切块，不同块大小的布局共享 info。元数据支持单对象超过 16 MiB，容量取决于集群分配器和 segment 的连续可用空间。Go 读取端按大对象长度临时注册接收缓冲区，代理同时传输一个完整 meta，HEAD 仅读取对象长度。
+预热端校验 manifest、config、元数据包和目标层的摘要，用 hard pin 保留 ref、manifest、meta 和 info，最后通过 upsert 发布 tag。索引及其子 manifest 分别存储。原始层按 `--chunksize` 切块，不同块大小的布局共享 info。元数据支持单对象超过 16 MiB，容量取决于集群分配器和 segment 的连续可用空间。Go 读取端按大对象长度临时注册接收缓冲区，config 和 turboOCI 元数据的 GET 可并发读取和返回，每个响应写出期间持有对应的对象数据。HEAD 仅读取对象长度。
 
 同为 V1 的旧部署先预热新布局，再切换代理。迁移已存在的对象时确认 pin 状态，旧 info 的 `chunkSize` 和 `origin` 字段会被忽略。重定向记录原先只存 digest 或 digest 加 repository 的，仍能读取已缓存的块；回源时只使用本次请求携带的 URL。旧块及 origin key 的回收由部署单独安排。
 

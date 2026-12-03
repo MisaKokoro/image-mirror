@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MisaKokoro/image-mirror/internal/catalog"
@@ -276,6 +277,43 @@ func TestMissingBlobLayout(t *testing.T) {
 	if len(requests) != 0 {
 		t.Fatal("metadata miss contacted registry", requests)
 	}
+}
+
+type slowMetadataWriter struct {
+	*httptest.ResponseRecorder
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (w *slowMetadataWriter) Write(p []byte) (int, error) {
+	close(w.started)
+	<-w.resume
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestConfigGetDuringMetadataWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		meta, config := []byte("turboOCI metadata"), []byte("image config")
+		md, cd := digest.FromBytes(meta).String(), digest.FromBytes(config).String()
+		m := newMirror(objects{"meta/" + md: meta, "meta/" + cd: config}, time.Second)
+		path := func(d string) string { return "/v2/team/demo/blobs/" + d + "?ns=registry.example" }
+		slow := &slowMetadataWriter{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
+		defer close(slow.resume)
+		go m.ServeHTTP(slow, httptest.NewRequest(http.MethodGet, path(md), nil))
+		<-slow.started
+
+		result := make(chan *httptest.ResponseRecorder, 1)
+		go func() { result <- request(m, http.MethodGet, path(cd), "") }()
+		synctest.Wait()
+		select {
+		case w := <-result:
+			if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), config) {
+				t.Fatalf("config response: %d %q", w.Code, w.Body.Bytes())
+			}
+		default:
+			t.Fatal("config GET blocked by slow metadata response")
+		}
+	})
 }
 
 type sizeOnly struct{ objects }

@@ -76,13 +76,6 @@ func (h *Handler) metadata(w http.ResponseWriter, r *http.Request, d digest.Dige
 	if r.Method == http.MethodHead {
 		size, err = h.repo.MetadataSize(r.Context(), d)
 	} else {
-		// Bound resident full objects, including while writing to a slow client.
-		select {
-		case h.metaSlot <- struct{}{}:
-			defer func() { <-h.metaSlot }()
-		case <-r.Context().Done():
-			return
-		}
 		data, err = h.repo.Metadata(r.Context(), d)
 		size = int64(len(data))
 	}

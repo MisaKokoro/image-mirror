@@ -14,12 +14,11 @@ import (
 
 type Handler struct {
 	repo      *catalog.Repository
-	metaSlot  chan struct{}
 	downloads *http.Client
 }
 
 func New(repo *catalog.Repository, downloads *http.Client) *Handler {
-	return &Handler{repo: repo, downloads: downloads, metaSlot: make(chan struct{}, 1)}
+	return &Handler{repo: repo, downloads: downloads}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
