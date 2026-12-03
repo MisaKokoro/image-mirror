@@ -65,7 +65,7 @@ func TestBlobReadBoundaries(t *testing.T) {
 			return []byte(contents[start:end]), nil
 		}), nil
 	}
-	repo := catalog.New(store, 4, time.Second, open)
+	repo := catalog.New(store, 4, time.Second, open, 32)
 	blob, err := repo.OpenBlob(t.Context(), d, "https://registry.example/v2/team/repo/blobs/"+d.String())
 	if err != nil {
 		t.Fatal(err)

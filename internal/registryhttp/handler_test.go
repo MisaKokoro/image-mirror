@@ -38,7 +38,7 @@ func (s objects) Size(ctx context.Context, key string) (int64, error) {
 }
 
 func newMirror(s objects, timeout time.Duration) http.Handler {
-	return registryhttp.New(catalog.New(s, 4, timeout, upstream.Open), upstream.DownloadClient(timeout))
+	return registryhttp.New(catalog.New(s, 4, timeout, upstream.Open, 32), upstream.DownloadClient(timeout))
 }
 
 func request(m http.Handler, method, path, span string) *httptest.ResponseRecorder {
@@ -94,7 +94,7 @@ type failedStore struct{}
 func (failedStore) Get(context.Context, string) ([]byte, error) { return nil, context.DeadlineExceeded }
 func (failedStore) Size(context.Context, string) (int64, error) { return 0, context.DeadlineExceeded }
 func TestManifestStoreFailure(t *testing.T) {
-	m := registryhttp.New(catalog.New(failedStore{}, 4, time.Second, nil), nil)
+	m := registryhttp.New(catalog.New(failedStore{}, 4, time.Second, nil, 32), nil)
 	for _, ref := range []string{"latest", digest.FromString("manifest").String()} {
 		for _, method := range []string{"GET", "HEAD"} {
 			w := request(m, method, "/v2/team/demo/manifests/"+ref+"?ns=registry.example", "")
@@ -183,7 +183,7 @@ func TestMixedOrigin(t *testing.T) {
 func TestTruncatedStream(t *testing.T) {
 	d := digest.FromString("abcdefgh").String()
 	root := "blob/" + d + "/"
-	m := registryhttp.New(catalog.New(objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/4/0": []byte("abcd")}, 4, time.Second, nil), nil)
+	m := registryhttp.New(catalog.New(objects{root + "info": []byte(`{"size":8,"chunkSize":4}`), root + "chunks/4/0": []byte("abcd")}, 4, time.Second, nil, 32), nil)
 	srv := httptest.NewServer(m)
 	defer srv.Close()
 	resp, err := srv.Client().Get(srv.URL + "/accelerator/https://docker.io/v2/library/demo/blobs/" + d)
@@ -288,7 +288,7 @@ func TestMetadataHeadAndIntegrity(t *testing.T) {
 	d := digest.FromString("config").String()
 	path := "/v2/team/demo/blobs/" + d + "?ns=registry.example"
 	s := objects{"meta/" + d: []byte("config")}
-	head := registryhttp.New(catalog.New(sizeOnly{s}, 4, time.Second, nil), nil)
+	head := registryhttp.New(catalog.New(sizeOnly{s}, 4, time.Second, nil, 32), nil)
 	if w := request(head, "HEAD", path, ""); w.Code != 200 || w.Header().Get("Content-Length") != "6" || w.Body.Len() != 0 {
 		t.Fatal(w)
 	}
@@ -349,7 +349,7 @@ func TestDockerCloudFrontLayer(t *testing.T) {
 	path := prefix + hex[:2] + "/" + hex + "/data"
 	root := "blob/" + d.String() + "/"
 	s := objects{root + "info": []byte(`{"size":8}`), root + "chunks/4/0": []byte("abcd"), root + "chunks/4/1": []byte("efgh")}
-	m := registryhttp.New(catalog.New(s, 4, time.Second, nil), nil)
+	m := registryhttp.New(catalog.New(s, 4, time.Second, nil, 32), nil)
 	for _, origin := range []string{"https://" + host, "https://" + host + ":443"} {
 		w := request(m, "GET", "/accelerator/"+origin+path+"?Signature=test", "bytes=3-5")
 		if w.Code != 206 || w.Body.String() != "def" {

@@ -2,7 +2,7 @@ package catalog
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,7 +24,7 @@ type Blob struct {
 func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, source string) (*Blob, error) {
 	root := "blob/" + d.String() + "/"
 	b := &Blob{repo: r, digest: d, keyPrefix: root + "chunks/" + strconv.FormatInt(r.chunkSize, 10) + "/", source: source}
-	raw, err := r.get(ctx, root+"info")
+	size, err := r.info.size(ctx, d, r.loadBlobSize)
 	if errors.Is(err, fs.ErrNotExist) && r.openOrigin != nil {
 		// The request identifies the origin even if the cached size is missing.
 		ctx, cancel := context.WithTimeout(ctx, r.timeout)
@@ -42,16 +42,7 @@ func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, source strin
 	if err != nil {
 		return nil, err
 	}
-	var info struct {
-		Size *int64 `json:"size"`
-	}
-	if err := json.Unmarshal(raw, &info); err != nil {
-		return nil, fmt.Errorf("decode blob %s: %w", d, err)
-	}
-	if info.Size == nil || *info.Size < 0 {
-		return nil, fmt.Errorf("invalid blob dimensions for %s", d)
-	}
-	b.size = *info.Size
+	b.size = size
 	return b, nil
 }
 

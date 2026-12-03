@@ -52,7 +52,12 @@ func run(ctx context.Context) error {
 	local := flag.String("local", "", "Mooncake client network address")
 	timeout := flag.Duration("timeout", 10*time.Second, "timeout per storage read or upstream range")
 	chunk := flag.String("chunksize", "256KiB", "blob chunk size shared with the preheater (bytes, KiB or MiB)")
+	workers := flag.Int("read-workers", 4, "maximum concurrent Mooncake read operations (1-64)")
+	infoEntries := flag.Int("info-cache-entries", 4096, "maximum number of cached blob sizes (0 disables caching)")
 	flag.Parse()
+	if *infoEntries < 0 {
+		return errors.New("info-cache-entries must be nonnegative")
+	}
 	chunkSize, err := parseChunkSize(*chunk)
 	if err != nil {
 		return err
@@ -61,15 +66,15 @@ func run(ctx context.Context) error {
 		flag.Usage()
 		return errors.New("invalid Mooncake configuration")
 	}
-	s, err := mooncake.Open(mooncake.Config{Local: *local, Metadata: *metadata, Master: *master})
+	s, err := mooncake.Open(mooncake.Config{Local: *local, Metadata: *metadata, Master: *master, ReadWorkers: *workers})
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	repo := catalog.New(s, chunkSize, *timeout, upstream.Open)
+	repo := catalog.New(s, chunkSize, *timeout, upstream.Open, *infoEntries)
 	handler := registryhttp.New(repo, upstream.DownloadClient(*timeout))
 	server := http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
-	log.Printf("serving image mirror on %s (chunksize=%d bytes)", *listen, chunkSize)
+	log.Printf("serving image mirror on %s (chunksize=%d bytes, read-workers=%d, info-cache-entries=%d)", *listen, chunkSize, *workers, *infoEntries)
 	result := make(chan error, 1)
 	go func() { result <- server.ListenAndServe() }()
 	select {

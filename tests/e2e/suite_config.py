@@ -14,7 +14,7 @@ STATE = ROOT / 'state'
 OPTIONS = ROOT / 'options.json'
 MAX_CHUNK_SIZE = 16 << 20
 DEFAULTS = dict(master='', metadata='', local_ip='127.0.0.1', mooncake_lib_dir='',
-                chunk_size=262144, timeout='10s', tcmu_proxy='', tcmu_registry_url=False, docker_proxy='http://127.0.0.1:7890',
+                chunk_size=262144, read_workers=4, info_cache_entries=4096, timeout='10s', tcmu_proxy='', tcmu_registry_url=False, docker_proxy='http://127.0.0.1:7890',
                 local_port_base=22401, mirror_listen_host='127.0.0.1', mirror_port=22408,
                 registry_listen_host='127.0.0.1', registry_port=22406, api_port=22407, device_tenant=58)
 
@@ -99,6 +99,8 @@ def validate(c):
         raise ValueError('本地监听端口重复或超出范围')
     if not 1 <= c['chunk_size'] <= MAX_CHUNK_SIZE:
         raise ValueError('chunk-size 必须在 1 到 16777216 之间')
+    if not 1 <= c['read_workers'] <= 64 or c['info_cache_entries'] < 0:
+        raise ValueError('read-workers 须在 1 到 64 之间，info-cache-entries 须非负')
     if not 1 <= c['device_tenant'] <= 255:
         raise ValueError('device-tenant 须在 1 到 255 之间')
 
@@ -128,7 +130,8 @@ def generate(c, *, refresh_hosts=True):
     source, mirror = registry(c), mirror_url(c)
     master, metadata = connection(c)
     save(CONFIG/'image-mirror.json', dict(master=master, metadata=metadata, local=c['local_ip'],
-         listen=f"{c['mirror_listen_host']}:{c['mirror_port']}", timeout=c['timeout'], chunksize=c['chunk_size']))
+         listen=f"{c['mirror_listen_host']}:{c['mirror_port']}", timeout=c['timeout'], chunksize=c['chunk_size'],
+         **{'read-workers': c['read_workers'], 'info-cache-entries': c['info_cache_entries']}))
     hosts = CONFIG/'etc-docker'/'certs.d'
     entry = f'[host."{mirror}"]\n  capabilities = ["pull", "resolve"]\n'
     for name, text in [('_default', entry), (source, f'server = "http://{source}"\n'+entry)]:

@@ -10,7 +10,6 @@ package mooncake
 import "C"
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -21,38 +20,22 @@ import (
 	"github.com/MisaKokoro/image-mirror/internal/objectstore"
 )
 
-type readResult struct {
-	size int64
-	data []byte
-	err  error
-}
-
-type readOp struct {
-	ctx      context.Context
-	key      string
-	sizeOnly bool
-	reply    chan readResult
-}
-
-type nativeStore struct {
-	reads      chan readOp
-	stop, done chan struct{}
-	closeOnce  sync.Once
-}
-
 func Open(cfg Config) (Client, error) {
-	s := &nativeStore{reads: make(chan readOp), stop: make(chan struct{}), done: make(chan struct{})}
+	if cfg.ReadWorkers < 1 || cfg.ReadWorkers > MaxReadWorkers {
+		return nil, fmt.Errorf("read-workers must be between 1 and %d", MaxReadWorkers)
+	}
+	s := newReadPool()
 	ready := make(chan error)
 	go s.run(cfg, ready)
 	if err := <-ready; err != nil {
+		<-s.done
 		return nil, err
 	}
 	return s, nil
 }
 
-// The SDK worker owns the registered buffer. A timed-out caller can leave
-// while an in-flight native call finishes, without releasing its memory early.
-func (s *nativeStore) run(cfg Config, ready chan<- error) {
+// The owner releases SDK resources only after all synchronous native reads finish.
+func (s *readPool) run(cfg Config, ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(s.done)
@@ -72,31 +55,31 @@ func (s *nativeStore) run(cfg Config, ready chan<- error) {
 		ready <- fmt.Errorf("Mooncake setup: %d", rc)
 		return
 	}
-	buf := C.malloc(objectstore.MaxChunkSize)
-	if buf == nil {
-		ready <- errors.New("Mooncake read buffer allocation failed")
-		return
-	}
-	defer C.free(buf)
-	if rc := C.mooncake_store_register_buffer(h, buf, objectstore.MaxChunkSize); rc != 0 {
-		ready <- fmt.Errorf("Mooncake buffer registration: %d", rc)
-		return
-	}
-	defer C.mooncake_store_unregister_buffer(h, buf)
-	ready <- nil
-
-	for {
-		select {
-		case <-s.stop:
+	var buffers []unsafe.Pointer
+	for range cfg.ReadWorkers {
+		buf := C.malloc(objectstore.MaxChunkSize)
+		if buf == nil {
+			ready <- errors.New("Mooncake read buffer allocation failed")
 			return
-		case op := <-s.reads:
-			if err := op.ctx.Err(); err != nil {
-				op.reply <- readResult{err: err}
-				continue
-			}
-			op.reply <- readObject(h, buf, op)
 		}
+		defer C.free(buf)
+		if rc := C.mooncake_store_register_buffer(h, buf, objectstore.MaxChunkSize); rc != 0 {
+			ready <- fmt.Errorf("Mooncake buffer registration: %d", rc)
+			return
+		}
+		defer C.mooncake_store_unregister_buffer(h, buf)
+		buffers = append(buffers, buf)
 	}
+	var workers sync.WaitGroup
+	for _, buf := range buffers {
+		workers.Go(func() {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			s.serve(func(op readOp) readResult { return readObject(h, buf, op) })
+		})
+	}
+	ready <- nil
+	workers.Wait()
 }
 
 // OBJECT_NOT_FOUND in the Mooncake SDK.
@@ -139,37 +122,4 @@ func readObject(h C.mooncake_store_t, buf unsafe.Pointer, op readOp) readResult 
 	}
 	result.data = append([]byte(nil), unsafe.Slice((*byte)(buf), int(n))...)
 	return result
-}
-
-func (s *nativeStore) Size(ctx context.Context, key string) (int64, error) {
-	result := s.read(ctx, key, true)
-	return result.size, result.err
-}
-
-func (s *nativeStore) Get(ctx context.Context, key string) ([]byte, error) {
-	result := s.read(ctx, key, false)
-	return result.data, result.err
-}
-
-func (s *nativeStore) read(ctx context.Context, key string, sizeOnly bool) readResult {
-	op := readOp{ctx: ctx, key: key, sizeOnly: sizeOnly, reply: make(chan readResult, 1)}
-	select {
-	case <-s.done:
-		return readResult{err: fs.ErrClosed}
-	case <-ctx.Done():
-		return readResult{err: ctx.Err()}
-	case s.reads <- op:
-	}
-	select {
-	case r := <-op.reply:
-		return r
-	case <-ctx.Done():
-		return readResult{err: ctx.Err()}
-	}
-}
-
-func (s *nativeStore) Close() error {
-	s.closeOnce.Do(func() { close(s.stop) })
-	<-s.done
-	return nil
 }

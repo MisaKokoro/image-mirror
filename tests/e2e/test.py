@@ -177,6 +177,8 @@ def main():
         'local_ip':'SDK 使用的本机 IP', 'mooncake_lib_dir':'SDK 动态库搜索路径，可用冒号分隔',
         'tcmu_proxy':'TCMU 进程出站 HTTP CONNECT 代理，格式 http://IPv4:端口，默认直连',
         'docker_proxy':'测试 dockerd 与 mirror 的 HTTP/HTTPS 出站代理，默认 http://127.0.0.1:7890',
+        'read_workers':'Mooncake 并发读 worker 数，1 到 64',
+        'info_cache_entries':'缓存的 blob 总长条目数，0 为禁用',
         'timeout':'image-mirror 单次读取超时，如 10s', 'mirror_listen_host':'代理监听 IPv4 地址',
         'mirror_port':'代理 HTTP 端口', 'registry_listen_host':'源仓监听 IPv4 地址',
         'registry_port':'源仓端口', 'api_port':'官方 TCMU 本地服务端口',

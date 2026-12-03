@@ -56,6 +56,11 @@ go build -tags mooncake -o image-mirror .
 
 `--chunksize` 默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
 
+并发读取参数：
+
+- `--read-workers` 默认 4，范围 1–64。所有请求共享一个 Mooncake 客户端，每个 worker 有独立的 16 MiB 注册缓冲区。常驻读取缓冲区总量为 worker 数 × 16 MiB，大对象和 HTTP 响应另外占用内存。单个 Range 仍按块号顺序返回。
+- `--info-cache-entries` 默认 4096。按原始层 digest 缓存从 Mooncake 成功解析的 blob 总长，容量满时淘汰最久未使用项。同一 digest 的并发首次查询合并，缺失、错误和回源得到的长度均不进入缓存。设为 0 可直接读取 Mooncake，便于对照测试。
+
 缺块时使用 OverlayBD 请求携带的 HTTP(S) 下载地址，可跟随重定向。只有发往原 registry 的 blob 请求使用对应的 registry 凭证。
 
 `-local` 是 SDK 客户端可达的本机地址。`-listen` 默认为 `127.0.0.1:5000`。普通协议测试可直接执行 `go test -race ./...`。

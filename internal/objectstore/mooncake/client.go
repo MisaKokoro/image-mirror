@@ -12,4 +12,9 @@ type Client interface {
 	io.Closer
 }
 
-type Config struct{ Local, Metadata, Master string }
+const MaxReadWorkers = 64
+
+type Config struct {
+	Local, Metadata, Master string
+	ReadWorkers             int
+}

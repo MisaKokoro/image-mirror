@@ -6,6 +6,7 @@ require (
 	github.com/distribution/reference v0.6.0
 	github.com/google/go-containerregistry v0.21.7
 	github.com/opencontainers/go-digest v1.0.0
+	golang.org/x/sync v0.21.0
 )
 
 require (
