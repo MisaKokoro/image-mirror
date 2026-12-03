@@ -54,6 +54,23 @@ CGO_ENABLED=1 CGO_CFLAGS="-I/path/to/include" CGO_LDFLAGS="-L/path/to/lib" go bu
   -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP" --chunksize 256KiB
 ```
 
+也可以用 `./image-mirror --config config/image-mirror.json` 启动。测试套件的 `./test.sh init` 会生成这个文件。手工部署时可使用如下 JSON：
+
+```json
+{
+  "master": "127.0.0.1:22701",
+  "metadata": "http://127.0.0.1:22704/metadata",
+  "local": "127.0.0.1",
+  "listen": "127.0.0.1:22408",
+  "timeout": "10s",
+  "chunksize": 262144,
+  "read-workers": 4,
+  "info-cache-entries": 4096
+}
+```
+
+`master`、`metadata` 和 `local` 须在文件或命令行中提供。其余字段可省略，采用内置默认值。显式命令行参数优先，例如 `./image-mirror --config config/image-mirror.json --read-workers 8`。文件中的 `chunksize` 可写整数字节数或字符串 `"256KiB"`。配置在启动时读取，未知字段会报错。
+
 `--chunksize` 默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
 
 并发读取参数：

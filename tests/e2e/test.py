@@ -143,13 +143,11 @@ def start(c):
         if not c['master']:
             start_cluster(c['local_port_base'], BASE/'build-mooncake/mooncake-store/src',
                           CONFIG, STATE, ROOT/'logs', env)
-        flags = json.loads((CONFIG/'image-mirror.json').read_text())
-        args = [str(item) for key, value in flags.items() for item in ('-'+key,value)]
         mirror_env = env.copy()
         for key in ('HTTP_PROXY', 'HTTPS_PROXY'):
             if c['docker_proxy'] and not (mirror_env.get(key) or mirror_env.get(key.lower())):
                 mirror_env[key] = c['docker_proxy']
-        spawn('mirror',[ROOT/'bin/image-mirror',*args],mirror_env,lambda: http_ready(mirror_url(c)+'/v2/'))
+        spawn('mirror',[ROOT/'bin/image-mirror','--config',CONFIG/'image-mirror.json'],mirror_env,lambda: http_ready(mirror_url(c)+'/v2/'))
         start_clients(c, env)
     except BaseException:
         stop_clients()
