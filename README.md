@@ -41,15 +41,15 @@ Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UN
 
 ## 构建与运行
 
-需要 Go 1.26、C 编译器、Mooncake 的 `store_c.h` 和 `libmooncake_store.so`。在当前验证机的仓库目录执行以下命令。
+在仓库根目录用 Go 1.26 和 C 编译器构建。将 `-I` 后的路径换成 `store_c.h` 所在目录，`-L` 后的路径换成 `libmooncake_store.so` 所在目录。
 
 ```sh
-export PATH="/usr/local/go/bin:$PATH"
-sdk_root="$(cd .. && pwd)"
-export CGO_CFLAGS="-I$sdk_root/mooncake/mooncake-store/include"
-export CGO_LDFLAGS="-L$sdk_root/build-mooncake/mooncake-store/src/shared"
-export LD_LIBRARY_PATH="$sdk_root/build-mooncake/mooncake-store/src/shared:$sdk_root/build-mooncake/mooncake-common:$sdk_root/deps/mooncake/root/usr/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-go build -tags mooncake -o image-mirror .
+CGO_ENABLED=1 CGO_CFLAGS="-I/path/to/include" CGO_LDFLAGS="-L/path/to/lib" go build -tags mooncake -o image-mirror .
+```
+
+启动时，系统需要能找到 Mooncake 动态库及其依赖。如果它们位于非系统目录，将相应目录加入 `LD_LIBRARY_PATH`。配置好 Mooncake 地址后运行：
+
+```sh
 ./image-mirror -listen "$MIRROR_LISTEN" -master "$MOONCAKE_MASTER" \
   -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP" --chunksize 256KiB
 ```
