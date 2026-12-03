@@ -18,6 +18,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/opencontainers/go-digest"
+	"k8s.io/klog/v2"
 )
 
 type originClient struct {
@@ -172,6 +173,9 @@ func (o *originClient) ReadRange(ctx context.Context, start, end, size int64) ([
 // Avoid recording temporary download signatures in logs when a transport fails.
 func (o *originClient) do(req *http.Request) (*http.Response, error) {
 	resp, err := o.client.Do(req)
+	if resp != nil {
+		klog.FromContext(req.Context()).Info("origin_http", "origin_host", req.URL.Host, "upstream_method", req.Method, "upstream_status", resp.StatusCode)
+	}
 	var e *url.Error
 	if errors.As(err, &e) {
 		return nil, e.Err

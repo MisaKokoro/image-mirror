@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"log"
 	"net/http"
+
+	"k8s.io/klog/v2"
 )
 
 func fail(w http.ResponseWriter, r *http.Request, status int, code string) {
@@ -21,6 +22,6 @@ func readError(w http.ResponseWriter, r *http.Request, err error, missing string
 		fail(w, r, 404, missing)
 		return
 	}
-	log.Printf("object read failed: %v", err)
+	klog.FromContext(r.Context()).Error(err, "object_read_failed")
 	fail(w, r, 503, "UNAVAILABLE")
 }

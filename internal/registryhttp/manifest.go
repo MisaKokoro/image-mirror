@@ -3,12 +3,13 @@ package registryhttp
 import (
 	"errors"
 	"io/fs"
-	"log"
 	"net/http"
 	"strconv"
 
 	"github.com/distribution/reference"
 	"github.com/opencontainers/go-digest"
+
+	"k8s.io/klog/v2"
 )
 
 func (h *Handler) manifest(w http.ResponseWriter, r *http.Request, named reference.Named, ref string) {
@@ -41,7 +42,7 @@ func (h *Handler) manifest(w http.ResponseWriter, r *http.Request, named referen
 // An unavailable manifest must let the resolver try the original registry.
 func manifestUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 	if !errors.Is(err, fs.ErrNotExist) {
-		log.Printf("cannot serve manifest %s: %v", r.URL.Path, err)
+		klog.FromContext(r.Context()).Error(err, "manifest_read_failed", "path", r.URL.Path)
 	}
 	fail(w, r, http.StatusNotFound, "MANIFEST_UNKNOWN")
 }

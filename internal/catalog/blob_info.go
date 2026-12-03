@@ -9,6 +9,7 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	"golang.org/x/sync/singleflight"
+	"k8s.io/klog/v2"
 )
 
 type blobSizeEntry struct {
@@ -58,6 +59,7 @@ func (c *blobInfoCache) size(ctx context.Context, d digest.Digest, load func(con
 		return load(ctx, d)
 	}
 	if n, ok := c.lookup(d); ok {
+		klog.FromContext(ctx).Info("blob_info_cache", "result", "hit", "digest", d, "size", n)
 		return n, nil
 	}
 	ch := c.loads.DoChan(d.String(), func() (any, error) {
@@ -77,6 +79,9 @@ func (c *blobInfoCache) size(ctx context.Context, d digest.Digest, load func(con
 	case res := <-ch:
 		if res.Err != nil {
 			return 0, res.Err
+		}
+		if res.Shared {
+			klog.FromContext(ctx).Info("blob_info_cache", "result", "shared", "digest", d, "size", res.Val)
 		}
 		return res.Val.(int64), nil
 	}

@@ -2,13 +2,13 @@ package catalog
 
 import (
 	"context"
-
 	"errors"
 	"fmt"
 	"io/fs"
 	"iter"
 	"strconv"
 
+	"github.com/MisaKokoro/image-mirror/internal/accesslog"
 	"github.com/opencontainers/go-digest"
 )
 
@@ -29,14 +29,17 @@ func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, source strin
 		// The request identifies the origin even if the cached size is missing.
 		ctx, cancel := context.WithTimeout(ctx, r.timeout)
 		defer cancel()
+		logger := accesslog.Origin(ctx, "info_missing", source, LayoutRoot+root+"info", "")
+		logger.Info("origin_start")
 		b.remote, err = b.openSource(ctx)
+		if err == nil {
+			b.size, err = b.remote.Size(ctx)
+		}
 		if err != nil {
+			logger.Error(nil, "origin_result", "result", "error")
 			return nil, err
 		}
-		b.size, err = b.remote.Size(ctx)
-		if err != nil {
-			return nil, err
-		}
+		logger.Info("origin_result", "result", "ok", "size", b.size)
 		return b, nil
 	}
 	if err != nil {
@@ -67,7 +70,8 @@ func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte
 			base := index * chunkSize
 			length := min(chunkSize, b.size-base)
 			next := min(end, base+length)
-			data, err := b.repo.get(ctx, b.keyPrefix+strconv.FormatInt(index, 10))
+			key := b.keyPrefix + strconv.FormatInt(index, 10)
+			data, err := b.repo.get(ctx, key)
 			if err == nil {
 				if int64(len(data)) != length {
 					err = fmt.Errorf("expected %d bytes, got %d", length, len(data))
@@ -76,7 +80,14 @@ func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte
 				}
 			}
 			if errors.Is(err, fs.ErrNotExist) && b.repo.openOrigin != nil && ctx.Err() == nil {
+				logger := accesslog.Origin(ctx, "chunk_missing", b.source, LayoutRoot+key, fmt.Sprintf("bytes=%d-%d", pos, next-1))
+				logger.Info("origin_start")
 				data, upstream, err = b.readOrigin(ctx, upstream, pos, next)
+				if err != nil {
+					logger.Error(nil, "origin_result", "result", "error")
+				} else {
+					logger.Info("origin_result", "result", "ok", "bytes", len(data))
+				}
 			}
 			if err != nil {
 				yield(nil, fmt.Errorf("read %s chunk %d: %w", b.digest, index, err))

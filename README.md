@@ -82,6 +82,18 @@ CGO_ENABLED=1 CGO_CFLAGS="-I/path/to/include" CGO_LDFLAGS="-L/path/to/lib" go bu
 
 `-local` 是 SDK 客户端可达的本机地址。`-listen` 默认为 `127.0.0.1:5000`。普通协议测试可直接执行 `go test -race ./...`。
 
+## 请求日志
+
+套件将 mirror 标准错误输出写入 `logs/mirror.log`。可在拉取和运行容器时执行：
+
+```sh
+tail -f logs/mirror.log | grep --line-buffered -E 'mooncake_(read|result)|blob_info_cache|origin_(start|http|result)'
+```
+
+日志使用 klog 原生格式，行首包含级别、时间、进程号和 `文件.go:行号`，随后是事件名和结构化字段。`mooncake_read` 和对应的 `mooncake_result` 显示发起该次对象查询的同一行代码，例如 `blob.go` 中读取 chunk 的位置。按 `request_id` 关联同一次 HTTP 请求。字段 `client="docker"` 表示 Registry V2 入口，`client="overlaybd"` 表示 accelerator 入口。`mooncake_read` 在提交存储读取时打印完整 key 和操作（`get` 或 `size`），`mooncake_result` 记录 `hit`、`miss` 或 `error`。一次跨块 Range 会出现多个 chunk key；命中镜像站进程内的总长度缓存时会看到 `blob_info_cache`，并发请求共用一次 info 查询时可看到 `result="shared"`。
+
+`origin_start` 给出触发回源的 key、主机、原因（`chunk_missing`、`info_missing` 或 `url_mapping_missing`）和回源区间。`origin_http` 记录已知 digest 的源站读取收到的 HTTP 状态，`origin_result` 记录本次回源结果。直转未知 digest 的下载请求在 `origin_result` 中记录上游状态（0 表示未收到响应）。日志省略下载路径、查询串和鉴权头。manifest 缺失时 mirror 返回 404，后续 Docker 自行回源的请求只能从 Docker 侧观测。
+
 ## 客户端配置
 
 以下示例假设代理在沙箱内的 127.0.0.1:5000 监听。远端部署时替换为 VM 可达的地址。Docker 需启用 containerd image store 并使用会加载 hosts.toml 的 resolver。在其 Docker Hub 配置目录放置如下 hosts.toml。

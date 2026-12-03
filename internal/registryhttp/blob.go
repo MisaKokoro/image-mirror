@@ -2,12 +2,13 @@ package registryhttp
 
 import (
 	"fmt"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/opencontainers/go-digest"
+
+	"k8s.io/klog/v2"
 )
 
 func (h *Handler) blob(w http.ResponseWriter, r *http.Request, d digest.Digest, source string) {
@@ -28,7 +29,7 @@ func (h *Handler) blob(w http.ResponseWriter, r *http.Request, d digest.Digest, 
 	pos := span.start
 	for chunk, err := range blob.ReadRange(r.Context(), span.start, span.end) {
 		if err != nil {
-			log.Printf("read blob %s failed at offset %d in [%d,%d): %v", d, pos, span.start, span.end, err)
+			klog.FromContext(r.Context()).Error(err, "blob_read_failed", "digest", d, "offset", pos)
 			if pos != span.start {
 				// An incomplete body must fail at the client.
 				panic(http.ErrAbortHandler)

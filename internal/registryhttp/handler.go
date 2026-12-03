@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/MisaKokoro/image-mirror/internal/accesslog"
 	"github.com/MisaKokoro/image-mirror/internal/catalog"
 	"github.com/opencontainers/go-digest"
 )
@@ -38,7 +39,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	inner, ok := strings.CutPrefix(r.URL.EscapedPath(), "/accelerator/")
 	if ok && (strings.HasPrefix(inner, "https://") || strings.HasPrefix(inner, "http://")) {
-		h.serveAccelerator(w, r, inner)
+		h.serveAccelerator(w, accesslog.WithRequest(r, "overlaybd"), inner)
 		return
 	}
 	if !strings.HasPrefix(r.URL.Path, "/v2/") {
@@ -51,7 +52,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, 400, "NAME_INVALID")
 		return
 	}
-	h.serveRegistry(w, r, namespaces[0], r.URL.Path, "")
+	h.serveRegistry(w, accesslog.WithRequest(r, "docker"), namespaces[0], r.URL.Path, "")
 }
 
 func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner string) {
@@ -76,7 +77,7 @@ func (h *Handler) serveAccelerator(w http.ResponseWriter, r *http.Request, inner
 	}
 	d, err := h.repo.ResolveBlobURL(r.Context(), stableURL)
 	if errors.Is(err, fs.ErrNotExist) && h.downloads != nil {
-		h.forwardDownload(w, r, target)
+		h.forwardDownload(w, r, target, catalog.LayoutRoot+catalog.BlobURLKey(stableURL))
 		return
 	}
 	if err != nil {

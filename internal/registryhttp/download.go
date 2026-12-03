@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/MisaKokoro/image-mirror/internal/accesslog"
 )
 
 // forwardDownload relays one request for an opaque URL with no registered digest.
-func (h *Handler) forwardDownload(w http.ResponseWriter, r *http.Request, target string) {
+func (h *Handler) forwardDownload(w http.ResponseWriter, r *http.Request, target, key string) {
 	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, nil)
 	if err != nil {
 		fail(w, r, 400, "NAME_INVALID")
@@ -20,12 +22,19 @@ func (h *Handler) forwardDownload(w http.ResponseWriter, r *http.Request, target
 		req.Header.Set("Range", span)
 	}
 	req.Header.Set("Accept-Encoding", "identity")
+	logger := accesslog.Origin(r.Context(), "url_mapping_missing", target, key, span)
+	logger.Info("origin_start")
+	result := "error"
+	status := 0
+	var bytes int64
+	defer func() { logger.Info("origin_result", "result", result, "upstream_status", status, "bytes", bytes) }()
 	resp, err := h.downloads.Do(req)
 	if err != nil {
 		fail(w, r, 502, "UNAVAILABLE")
 		return
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 	if resp.StatusCode >= 400 {
 		if resp.StatusCode == 416 {
 			w.Header().Set("Content-Range", resp.Header.Get("Content-Range"))
@@ -67,12 +76,13 @@ func (h *Handler) forwardDownload(w http.ResponseWriter, r *http.Request, target
 	w.WriteHeader(resp.StatusCode)
 	if r.Method == http.MethodGet {
 		if length < 0 {
-			_, err = io.Copy(w, resp.Body)
+			bytes, err = io.Copy(w, resp.Body)
 		} else {
-			_, err = io.CopyN(w, resp.Body, length)
+			bytes, err = io.CopyN(w, resp.Body, length)
 		}
 		if err != nil {
 			panic(http.ErrAbortHandler)
 		}
 	}
+	result = "ok"
 }

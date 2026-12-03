@@ -38,13 +38,8 @@ func New(store objectstore.Reader, chunkSize int64, timeout time.Duration, openO
 	return &Repository{info: newBlobInfoCache(infoCacheEntries), store: store, chunkSize: chunkSize, timeout: timeout, openOrigin: openOrigin}
 }
 
-func (r *Repository) get(ctx context.Context, key string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, r.timeout)
-	defer cancel()
-	return r.store.Get(ctx, LayoutRoot+key)
-}
-
-func (r *Repository) mappedDigest(ctx context.Context, key string) (digest.Digest, error) {
+func (r *Repository) ResolveTag(ctx context.Context, canonicalTag string) (digest.Digest, error) {
+	key := "ref/" + canonicalTag
 	raw, err := r.get(ctx, key)
 	if err != nil {
 		return "", err
@@ -54,10 +49,6 @@ func (r *Repository) mappedDigest(ctx context.Context, key string) (digest.Diges
 		return "", fmt.Errorf("invalid digest in %s: %w", key, err)
 	}
 	return d, nil
-}
-
-func (r *Repository) ResolveTag(ctx context.Context, canonicalTag string) (digest.Digest, error) {
-	return r.mappedDigest(ctx, "ref/"+canonicalTag)
 }
 
 // ParseRepository validates the two explicit parts of a wire reference.
@@ -78,9 +69,11 @@ func ParseRepository(host, path string) (reference.Named, error) {
 	return named, nil
 }
 
+func BlobURLKey(stableURL string) string { return "url/" + digest.FromString(stableURL).String() }
+
 // ResolveBlobURL reads only the content identity, including from older JSON aliases.
 func (r *Repository) ResolveBlobURL(ctx context.Context, stableURL string) (digest.Digest, error) {
-	raw, err := r.get(ctx, "url/"+digest.FromString(stableURL).String())
+	raw, err := r.get(ctx, BlobURLKey(stableURL))
 	if err != nil {
 		return "", err
 	}
@@ -124,9 +117,7 @@ func (r *Repository) Manifest(ctx context.Context, d digest.Digest) (Manifest, e
 }
 
 func (r *Repository) MetadataSize(ctx context.Context, d digest.Digest) (int64, error) {
-	ctx, cancel := context.WithTimeout(ctx, r.timeout)
-	defer cancel()
-	return r.store.Size(ctx, LayoutRoot+"meta/"+d.String())
+	return r.size(ctx, "meta/"+d.String())
 }
 
 func (r *Repository) Metadata(ctx context.Context, d digest.Digest) ([]byte, error) {

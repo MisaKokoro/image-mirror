@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,13 +15,17 @@ import (
 	"github.com/MisaKokoro/image-mirror/internal/objectstore/mooncake"
 	"github.com/MisaKokoro/image-mirror/internal/registryhttp"
 	"github.com/MisaKokoro/image-mirror/internal/upstream"
+	"k8s.io/klog/v2"
 )
 
 func main() {
+	defer klog.Flush()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil {
-		log.Fatal(err)
+		klog.ErrorS(err, "mirror_failed")
+		klog.Flush()
+		os.Exit(1)
 	}
 }
 
@@ -42,7 +45,7 @@ func run(ctx context.Context) error {
 	repo := catalog.New(s, cfg.ChunkSize, cfg.Timeout, upstream.Open, cfg.InfoCacheEntries)
 	handler := registryhttp.New(repo, upstream.DownloadClient(cfg.Timeout))
 	server := http.Server{Addr: cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
-	log.Printf("serving image mirror on %s (chunksize=%d bytes, read-workers=%d, info-cache-entries=%d)", cfg.Listen, cfg.ChunkSize, cfg.Store.ReadWorkers, cfg.InfoCacheEntries)
+	klog.InfoS("mirror_listen", "listen", cfg.Listen, "chunksize", cfg.ChunkSize, "read_workers", cfg.Store.ReadWorkers, "info_cache_entries", cfg.InfoCacheEntries)
 	result := make(chan error, 1)
 	go func() { result <- server.ListenAndServe() }()
 	select {
