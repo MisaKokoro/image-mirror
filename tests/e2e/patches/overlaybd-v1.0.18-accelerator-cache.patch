@@ -1,0 +1,123 @@
+diff --git a/README.md b/README.md
+index 0bc6542..9fc8185 100644
+--- a/README.md
++++ b/README.md
+@@ -205,6 +205,8 @@ Default configure file `overlaybd.json` is installed to `/etc/overlaybd/`.
+ | download.blockSize  | The download block size from source, in byte. `262144` is default (256 KB).                           |
+ | p2pConfig.enable    | Whether p2p proxy is enabled or not.                                                                  |
+ | p2pConfig.address   | The proxy for p2p download, the format is `localhost:<P2PConfig.Port>/<P2PConfig.APIKey>`, depending on dadip2p.yaml |
++| p2pConfig.keepLocalCache | Use the configured registry blob cache in front of the accelerator. Defaults to false. |
++| p2pConfig.useRegistryUrl | RegistryFS v2, default false. When enabled with P2P, send every range (including the first byte for file length) to `<address>/<original registry blob URL>`. The accelerator serves cached content and handles upstream authentication and redirects on a miss. Accelerator errors are returned to the reader. |
+ | exporterConfig.enable         | whether or not create a server to show Prometheus metrics.                                  |
+ | exporterConfig.uriPrefix      | URI prefix for export metrics.                                                              |
+ | exporterConfig.port           | port for http server to show metrics.                                                       |
+diff --git a/src/config.h b/src/config.h
+index d89a210..7e5477a 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -72,6 +72,8 @@ struct P2PConfig : public ConfigUtils::Config {
+ 
+     APPCFG_PARA(enable, bool, false);
+     APPCFG_PARA(address, std::string, "http://localhost:9731/accelerator");
++    APPCFG_PARA(useRegistryUrl, bool, false);
++    APPCFG_PARA(keepLocalCache, bool, false);
+ };
+ 
+ struct GzipCacheConfig : public ConfigUtils::Config {
+diff --git a/src/image_service.cpp b/src/image_service.cpp
+index e754770..62b2822 100644
+--- a/src/image_service.cpp
++++ b/src/image_service.cpp
+@@ -438,6 +438,11 @@ int ImageService::init() {
+         }
+ 
+         LOG_INFO("create registryfs with cafile:`, version:`", cafile, global_conf.registryFsVersion());
++        auto p2p = global_conf.p2pConfig();
++        if (p2p.enable() && p2p.useRegistryUrl() &&
++            (global_conf.registryFsVersion() != "v2" || p2p.address().empty())) {
++            LOG_ERROR_RETURN(EINVAL, -1, "p2pConfig.useRegistryUrl requires RegistryFS v2 and an accelerator address");
++        }
+         auto registryfs_creator = new_registryfs_v1;
+         if (global_conf.registryFsVersion() == "v2")
+             registryfs_creator = new_registryfs_v2;
+@@ -558,9 +563,9 @@ int ImageService::init() {
+ 
+ bool ImageService::enable_acceleration() {
+     auto conf = global_conf.p2pConfig();
+-    if (conf.enable() && check_accelerate_url(conf.address())) {
+-        ((RegistryFS*)global_fs.underlay_registryfs)->setAccelerateAddress(conf.address().c_str());
+-        global_fs.remote_fs = global_fs.srcfs;
++    if (conf.enable() && (conf.useRegistryUrl() || check_accelerate_url(conf.address()))) {
++        ((RegistryFS*)global_fs.underlay_registryfs)->setAccelerateAddress(conf.address().c_str(), conf.useRegistryUrl());
++        global_fs.remote_fs = conf.keepLocalCache() ? global_fs.cached_fs : global_fs.srcfs;
+         return true;
+     } else {
+         ((RegistryFS*)(global_fs.underlay_registryfs))->setAccelerateAddress();
+diff --git a/src/overlaybd/registryfs/registryfs.cpp b/src/overlaybd/registryfs/registryfs.cpp
+index 27b5295..03cdd03 100644
+--- a/src/overlaybd/registryfs/registryfs.cpp
++++ b/src/overlaybd/registryfs/registryfs.cpp
+@@ -254,7 +254,7 @@ public:
+         LOG_ERROR_RETURN(0, nullptr, "Failed to get actual url ", VALUE(code), VALUE(url), VALUE(ret));
+     }
+ 
+-    virtual int setAccelerateAddress(const char* addr = "") override {
++    virtual int setAccelerateAddress(const char* addr = "", bool = false) override {
+         m_accelerate = estring(addr);
+         return 0;
+     }
+diff --git a/src/overlaybd/registryfs/registryfs.h b/src/overlaybd/registryfs/registryfs.h
+index ce90df0..a36de8e 100644
+--- a/src/overlaybd/registryfs/registryfs.h
++++ b/src/overlaybd/registryfs/registryfs.h
+@@ -22,7 +22,7 @@
+ 
+ class RegistryFS : public photon::fs::IFileSystem {
+ public:
+-    virtual int setAccelerateAddress(const char* addr = "") = 0;
++    virtual int setAccelerateAddress(const char* addr = "", bool use_registry_url = false) = 0;
+ };
+ 
+ using PasswordCB = Delegate<std::pair<std::string, std::string>, const char *>;
+diff --git a/src/overlaybd/registryfs/registryfs_v2.cpp b/src/overlaybd/registryfs/registryfs_v2.cpp
+index 92416bc..141d0f3 100644
+--- a/src/overlaybd/registryfs/registryfs_v2.cpp
++++ b/src/overlaybd/registryfs/registryfs_v2.cpp
+@@ -148,6 +148,19 @@ public:
+ 
+     long get_data(const estring &url, off_t offset, size_t count, uint64_t timeout, HTTP_OP &op) {
+         Timeout tmo(timeout);
++        if (m_use_registry_url) {
++            // The accelerator resolves the original blob URL, including on the
++            // first one-byte range used to discover the layer size.
++            estring target = estring().appends(m_accelerate, "/", url);
++            LOG_DEBUG("registry accelerator GET ` offset=` count=`", target, offset, count);
++            op.req.reset(Verb::GET, target);
++            op.req.headers.range(offset, offset + count - 1);
++            op.follow = 0;
++            op.retry = 0;
++            op.timeout = tmo.timeout();
++            m_client->call(&op);
++            return op.status_code;
++        }
+         long ret = 0;
+         UrlInfo *actual_info = m_url_info.acquire(url, [&]() -> UrlInfo * {
+             return get_actual_url(url, tmo.timeout(), ret);
+@@ -280,7 +293,8 @@ public:
+         LOG_ERROR_RETURN(0, nullptr, "Failed to get actual url, status_code=` ", code, VALUE(url));
+     }
+ 
+-    virtual int setAccelerateAddress(const char* addr = "") override {
++    virtual int setAccelerateAddress(const char* addr = "", bool use_registry_url = false) override {
++        m_use_registry_url = use_registry_url;
+         m_accelerate = estring(addr);
+         return 0;
+     }
+@@ -318,6 +332,7 @@ public:
+ protected:
+     PasswordCB m_callback;
+     estring m_accelerate;
++    bool m_use_registry_url = false;
+     estring m_caFile;
+     estring m_useragent;
+     uint64_t m_timeout;

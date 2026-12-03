@@ -95,14 +95,14 @@
 
 ## 将首次探测和读块统一发送到 image-mirror
 
-在定制 OverlayBD v1.0.18 分支 `feat/registry-url-accelerator` 中，`p2pConfig.useRegistryUrl` 默认为 false。测试目录须将该分支编译出的 `overlaybd-tcmu` 安装为 `bin/overlaybd-tcmu-registry-url`。停止套件后执行：
+在定制 OverlayBD v1.0.18 分支 `feat/registry-url-accelerator` 中，`p2pConfig.useRegistryUrl` 默认为 false。也可在官方 v1.0.18 源码目录应用套件的 `patches/overlaybd-v1.0.18-accelerator-cache.patch` 获得这两项改动。测试目录须将该源码编译出的 `overlaybd-tcmu` 安装为 `bin/overlaybd-tcmu-registry-url`。停止套件后执行：
 
 ```sh
 ./test.sh init --tcmu-registry-url --tcmu-proxy ''
 ./test.sh start
 ```
 
-启用后，RegistryFS v2 首次取大小时向 `/accelerator/https://<registry>/v2/<repo>/blobs/<digest>` 请求 `Range: bytes=0-0`，后续 Range 使用同一地址。代理从 Mooncake 取 info 和分块；缺块时由代理处理源仓鉴权和重定向。私有仓库缺块回源需要为 image-mirror 配置源仓凭据。该模式要求 accelerator 可用，失败时由 TCMU 向上层报告读错误。停止套件后可用 `./test.sh init --no-tcmu-registry-url --tcmu-proxy http://127.0.0.1:7890` 选回官方二进制和原有链路。
+套件为该定制二进制同时设置 `p2pConfig.keepLocalCache=true`。TCMU 将读取过的原始压缩层区间缓存在 `data/cache`，再次打开层时可复用。首次打开冷层时，RegistryFS v2 向 `/accelerator/https://<registry>/v2/<repo>/blobs/<digest>` 请求 `Range: bytes=0-0`，后续未命中本地 blob 缓存的 Range 使用同一地址。代理从 Mooncake 取 info 和分块；缺块时由代理处理源仓鉴权和重定向。私有仓库缺块回源需要为 image-mirror 配置源仓凭据。该模式要求 accelerator 可用，失败时由 TCMU 向上层报告读错误。停止套件后可用 `./test.sh init --no-tcmu-registry-url --tcmu-proxy http://127.0.0.1:7890` 选回官方二进制和原有链路。
 
 ## TCMU 首次源仓探测使用出站代理
 

@@ -145,7 +145,7 @@ def generate(c, *, refresh_hosts=True):
         'credentialConfig': {'mode': 'file', 'path': str(CONFIG/'credentials.json')},
         'ioEngine': 0, 'download': {'enable': False}, 'enableAudit': False,
         'p2pConfig': {'enable': True, 'address': accelerator_url(c),
-                      **({'useRegistryUrl': True} if c['tcmu_registry_url'] else {})}, 'registryFsVersion': 'v2',
+                      **({'useRegistryUrl': True, 'keepLocalCache': True} if c['tcmu_registry_url'] else {})}, 'registryFsVersion': 'v2',
         'serviceConfig': {'enable': True, 'address': f"http://127.0.0.1:{c['api_port']}"}})
     save(CONFIG/'snapshotter.json', {
         'root': str(ROOT/'data/snapshotter'), 'address': str(STATE/'snapshotter.sock'),
