@@ -20,13 +20,13 @@ import (
 	"github.com/MisaKokoro/image-mirror/internal/objectstore"
 )
 
-func Open(cfg Config) (Client, error) {
+func openSDK(cfg Config, transport sdkTransport) (Client, error) {
 	if cfg.ReadWorkers < 1 || cfg.ReadWorkers > MaxReadWorkers {
 		return nil, fmt.Errorf("read-workers must be between 1 and %d", MaxReadWorkers)
 	}
 	s := newReadPool()
 	ready := make(chan error)
-	go s.run(cfg, ready)
+	go s.run(cfg, transport, ready)
 	if err := <-ready; err != nil {
 		<-s.done
 		return nil, err
@@ -35,7 +35,7 @@ func Open(cfg Config) (Client, error) {
 }
 
 // The owner releases SDK resources only after all synchronous native reads finish.
-func (s *readPool) run(cfg Config, ready chan<- error) {
+func (s *readPool) run(cfg Config, transport sdkTransport, ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(s.done)
@@ -45,14 +45,8 @@ func (s *readPool) run(cfg Config, ready chan<- error) {
 		return
 	}
 	defer C.mooncake_store_destroy(h)
-	var args []*C.char
-	for _, v := range []string{cfg.Local, cfg.Metadata, "tcp", "", cfg.Master} {
-		p := C.CString(v)
-		defer C.free(unsafe.Pointer(p))
-		args = append(args, p)
-	}
-	if rc := C.mooncake_store_setup(h, args[0], args[1], 0, 32<<20, args[2], args[3], args[4]); rc != 0 {
-		ready <- fmt.Errorf("Mooncake setup: %d", rc)
+	if err := transport.setup(h, cfg); err != nil {
+		ready <- err
 		return
 	}
 	var buffers []unsafe.Pointer

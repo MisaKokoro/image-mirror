@@ -61,6 +61,7 @@ CGO_ENABLED=1 CGO_CFLAGS="-I/path/to/include" CGO_LDFLAGS="-L/path/to/lib" go bu
   "master": "127.0.0.1:22701",
   "metadata": "http://127.0.0.1:22704/metadata",
   "local": "127.0.0.1",
+  "protocol": "tcp",
   "listen": "127.0.0.1:22408",
   "timeout": "10s",
   "chunksize": 262144,
@@ -70,6 +71,8 @@ CGO_ENABLED=1 CGO_CFLAGS="-I/path/to/include" CGO_LDFLAGS="-L/path/to/lib" go bu
 ```
 
 `master`、`metadata` 和 `local` 须在文件或命令行中提供。其余字段可省略，采用内置默认值。显式命令行参数优先，例如 `./image-mirror --config config/image-mirror.json --read-workers 8`。文件中的 `chunksize` 可写整数字节数或字符串 `"256KiB"`。配置在启动时读取，未知字段会报错。
+
+`--protocol tcp` 选择 image-mirror 读取 Mooncake 对象时的传输协议，目前支持 TCP。省略该参数时默认使用 TCP。客户端启动时选择一次协议，所有读取 worker 共用该客户端。增加 UB、RDMA 等协议时，在 `internal/objectstore/mooncake/transport.go` 中添加对应的客户端初始化逻辑。
 
 `--chunksize` 默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
 

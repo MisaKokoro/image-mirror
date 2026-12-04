@@ -45,7 +45,7 @@ func run(ctx context.Context) error {
 	repo := catalog.New(s, cfg.ChunkSize, cfg.Timeout, upstream.Open, cfg.InfoCacheEntries)
 	handler := registryhttp.New(repo, upstream.DownloadClient(cfg.Timeout))
 	server := http.Server{Addr: cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
-	klog.InfoS("mirror_listen", "listen", cfg.Listen, "chunksize", cfg.ChunkSize, "read_workers", cfg.Store.ReadWorkers, "info_cache_entries", cfg.InfoCacheEntries)
+	klog.InfoS("mirror_listen", "listen", cfg.Listen, "protocol", cfg.Store.Protocol, "chunksize", cfg.ChunkSize, "read_workers", cfg.Store.ReadWorkers, "info_cache_entries", cfg.InfoCacheEntries)
 	result := make(chan error, 1)
 	go func() { result <- server.ListenAndServe() }()
 	select {

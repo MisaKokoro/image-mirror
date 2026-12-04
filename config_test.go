@@ -4,9 +4,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MisaKokoro/image-mirror/internal/objectstore/mooncake"
 )
 
 func configFile(t *testing.T, data string) string {
@@ -29,7 +32,7 @@ func TestConfigSources(t *testing.T) {
 	}
 	flags := []string{"-master", "mc", "-metadata", "metadata", "-local", "local"}
 	cfg, err = parseConfig(flags, io.Discard)
-	if err != nil || cfg.ChunkSize != 256<<10 || cfg.Timeout != 10*time.Second || cfg.Listen != "127.0.0.1:5000" || cfg.Store.ReadWorkers != 4 || cfg.InfoCacheEntries != 4096 {
+	if err != nil || cfg.Store.Protocol != "tcp" || cfg.ChunkSize != 256<<10 || cfg.Timeout != 10*time.Second || cfg.Listen != "127.0.0.1:5000" || cfg.Store.ReadWorkers != 4 || cfg.InfoCacheEntries != 4096 {
 		t.Fatal(cfg, err)
 	}
 	cfg, err = parseConfig(append(flags, "-config="+configFile(t, `{"chunksize":"2MiB"}`)), io.Discard)
@@ -46,6 +49,24 @@ func TestConfigErrors(t *testing.T) {
 		_, err := parseConfig([]string{"--config", configFile(t, tc.data)}, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want %q", tc.data, err, tc.want)
+		}
+	}
+}
+
+func TestMooncakeProtocol(t *testing.T) {
+	for _, protocol := range []string{"ub", "rdma", "unknown"} {
+		path := configFile(t, `{"master":"mc","metadata":"metadata","local":"local","protocol":"`+protocol+`"}`)
+		args := []string{"--config", path}
+		cfg, err := parseConfig(args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mooncake.Open(cfg.Store); err == nil || !strings.Contains(err.Error(), "unsupported Mooncake protocol "+strconv.Quote(protocol)) {
+			t.Fatalf("protocol %q: got %v", protocol, err)
+		}
+		cfg, err = parseConfig(append(args, "--protocol", "tcp"), io.Discard)
+		if err != nil || cfg.Store.Protocol != "tcp" {
+			t.Fatalf("CLI override: protocol %q, error %v", cfg.Store.Protocol, err)
 		}
 	}
 }

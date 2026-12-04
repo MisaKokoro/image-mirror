@@ -16,5 +16,6 @@ const MaxReadWorkers = 64
 
 type Config struct {
 	Local, Metadata, Master string
+	Protocol                string
 	ReadWorkers             int
 }

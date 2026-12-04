@@ -32,6 +32,7 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	flags.StringVar(&cfg.Store.Master, "master", "", "Mooncake master host:port")
 	flags.StringVar(&cfg.Store.Metadata, "metadata", "", "Mooncake metadata endpoint")
 	flags.StringVar(&cfg.Store.Local, "local", "", "Mooncake client network address")
+	flags.StringVar(&cfg.Store.Protocol, "protocol", mooncake.DefaultProtocol, "Mooncake transfer protocol (tcp)")
 	flags.DurationVar(&cfg.Timeout, "timeout", 10*time.Second, "timeout per storage read or upstream range")
 	chunk := flags.String("chunksize", "256KiB", "blob chunk size shared with the preheater (bytes, KiB or MiB)")
 	flags.IntVar(&cfg.Store.ReadWorkers, "read-workers", 4, "maximum concurrent Mooncake read operations (1-64)")
@@ -55,6 +56,8 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	switch {
 	case cfg.Store.Master == "" || cfg.Store.Metadata == "" || cfg.Store.Local == "":
 		return cfg, errors.New("master, metadata and local are required")
+	case cfg.Store.Protocol == "":
+		return cfg, errors.New("protocol must not be empty")
 	case cfg.Timeout <= 0:
 		return cfg, errors.New("timeout must be positive")
 	case cfg.Store.ReadWorkers < 1 || cfg.Store.ReadWorkers > mooncake.MaxReadWorkers:

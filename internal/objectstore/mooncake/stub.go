@@ -6,6 +6,6 @@ import (
 	"errors"
 )
 
-func Open(cfg Config) (Client, error) {
+func openSDK(cfg Config, transport sdkTransport) (Client, error) {
 	return nil, errors.New("enable cgo, build with -tags mooncake and link libmooncake_store")
 }
