@@ -13,18 +13,20 @@ import (
 )
 
 type Blob struct {
-	repo      *Repository
-	digest    digest.Digest
-	keyPrefix string
-	size      int64
-	source    string
-	remote    RangeReader // Reused if the size was obtained from the origin.
+	repo   *Repository
+	digest digest.Digest
+	legacy bool
+	size   int64
+	source string
+	remote RangeReader // Reused if the size was obtained from the origin.
 }
+
+func layerKey(d digest.Digest) string { return "blob/" + d.String() + "/data" }
 
 func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, source string) (*Blob, error) {
 	root := "blob/" + d.String() + "/"
-	b := &Blob{repo: r, digest: d, keyPrefix: root + "chunks/" + strconv.FormatInt(r.chunkSize, 10) + "/", source: source}
-	size, err := r.info.size(ctx, d, r.loadBlobSize)
+	b := &Blob{repo: r, digest: d, source: source}
+	layout, err := r.info.layout(ctx, d, r.loadLayout)
 	if errors.Is(err, fs.ErrNotExist) && r.openOrigin != nil {
 		// The request identifies the origin even if the cached size is missing.
 		ctx, cancel := context.WithTimeout(ctx, r.timeout)
@@ -45,14 +47,14 @@ func (r *Repository) OpenBlob(ctx context.Context, d digest.Digest, source strin
 	if err != nil {
 		return nil, err
 	}
-	b.size = size
+	b.size, b.legacy = layout.size, layout.legacy
 	return b, nil
 }
 
 func (b *Blob) Size() int64 { return b.size }
 
-// ReadRange yields [start,end) in cache-block order. Each iteration loads at
-// most one block. Concurrent reads have independent origin clients and cursors.
+// ReadRange yields [start,end) in bounded windows. Each invocation has its own
+// origin reader, which can be reused for the remainder of an evicted layer.
 func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
 		if start < 0 || end < start || end > b.size {
@@ -66,21 +68,23 @@ func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte
 				yield(nil, err)
 				return
 			}
-			index := pos / chunkSize
-			base := index * chunkSize
-			length := min(chunkSize, b.size-base)
-			next := min(end, base+length)
-			key := b.keyPrefix + strconv.FormatInt(index, 10)
-			data, err := b.repo.get(ctx, key)
-			if err == nil {
-				if int64(len(data)) != length {
-					err = fmt.Errorf("expected %d bytes, got %d", length, len(data))
-				} else {
-					data = data[pos-base : next-base]
-				}
+			next := pos + min(chunkSize, end-pos)
+			key := layerKey(b.digest)
+			reason := "layer_missing"
+			var data []byte
+			var err error
+			switch {
+			case upstream != nil && !b.legacy:
+				// A single missing object covers every remaining window of this layer.
+				err = fs.ErrNotExist
+			case b.legacy:
+				reason = "chunk_missing"
+				data, key, next, err = b.readLegacy(ctx, pos, end)
+			default:
+				data, err = b.repo.getRange(ctx, key, pos, next-pos)
 			}
 			if errors.Is(err, fs.ErrNotExist) && b.repo.openOrigin != nil && ctx.Err() == nil {
-				logger := accesslog.Origin(ctx, "chunk_missing", b.source, LayoutRoot+key, fmt.Sprintf("bytes=%d-%d", pos, next-1))
+				logger := accesslog.Origin(ctx, reason, b.source, LayoutRoot+key, fmt.Sprintf("bytes=%d-%d", pos, next-1))
 				logger.Info("origin_start")
 				data, upstream, err = b.readOrigin(ctx, upstream, pos, next)
 				if err != nil {
@@ -90,7 +94,7 @@ func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte
 				}
 			}
 			if err != nil {
-				yield(nil, fmt.Errorf("read %s chunk %d: %w", b.digest, index, err))
+				yield(nil, fmt.Errorf("read %s at %d: %w", b.digest, pos, err))
 				return
 			}
 			if !yield(data, nil) {
@@ -99,6 +103,24 @@ func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte
 			pos = next
 		}
 	}
+}
+
+// Legacy chunks are stored by aligned block index and must be read in full.
+func (b *Blob) readLegacy(ctx context.Context, pos, end int64) ([]byte, string, int64, error) {
+	block := b.repo.chunkSize
+	index := pos / block
+	base := index * block
+	length := min(block, b.size-base)
+	next := min(end, base+length)
+	key := "blob/" + b.digest.String() + "/chunks/" + strconv.FormatInt(block, 10) + "/" + strconv.FormatInt(index, 10)
+	data, err := b.repo.get(ctx, key)
+	if err != nil {
+		return nil, key, next, err
+	}
+	if int64(len(data)) != length {
+		return nil, key, next, fmt.Errorf("expected %d bytes, got %d", length, len(data))
+	}
+	return data[pos-base : next-base], key, next, nil
 }
 
 func (b *Blob) readOrigin(ctx context.Context, client RangeReader, start, end int64) ([]byte, RangeReader, error) {

@@ -1,5 +1,8 @@
 # image-mirror 与预热端的 Mooncake 存储协议 V1
 
+本分支新增整层布局：原始压缩 layer 写入 `image-mirror/v1/blob/<D>/data`，以 SDK 查询长度并按 Range 读取。新预热仅为每个原始层写一个对象。下文的 info、chunks 规则用于兼容旧数据。部署和迁移见 [README](README.md)。
+
+
 本文约定预热端写哪些对象，以及 image-mirror 如何从 Docker 或 OverlayBD 的请求定位这些对象。公共前缀固定为 `image-mirror/v1/`。Docker 使用 Registry V2 API，OverlayBD 的官方 `p2pConfig.address` 配置为镜像站的 `/accelerator` 地址，例如 `http://127.0.0.1:22888/accelerator`。
 
 **实现状态**：开发分支 `feat/mooncake-registry-mirror` 已实现此布局。Docker 的 config 和 turboOCI 元数据包各自按 digest 整存，OverlayBD 原始层继续分块，总长度记录在 `blob/<D>/info`。

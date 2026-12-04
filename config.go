@@ -34,7 +34,7 @@ func parseConfig(args []string, output io.Writer) (config, error) {
 	flags.StringVar(&cfg.Store.Local, "local", "", "Mooncake client network address")
 	flags.StringVar(&cfg.Store.Protocol, "protocol", mooncake.DefaultProtocol, "Mooncake transfer protocol (tcp)")
 	flags.DurationVar(&cfg.Timeout, "timeout", 10*time.Second, "timeout per storage read or upstream range")
-	chunk := flags.String("chunksize", "256KiB", "blob chunk size shared with the preheater (bytes, KiB or MiB)")
+	chunk := flags.String("chunksize", "256KiB", "maximum layer bytes per SDK range read; legacy blob chunk size (bytes, KiB or MiB)")
 	flags.IntVar(&cfg.Store.ReadWorkers, "read-workers", 4, "maximum concurrent Mooncake read operations (1-64)")
 	flags.IntVar(&cfg.InfoCacheEntries, "info-cache-entries", 4096, "maximum number of cached blob sizes (0 disables caching)")
 	if err := flags.Parse(args); err != nil {

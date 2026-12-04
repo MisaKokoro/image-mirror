@@ -30,7 +30,9 @@
 
 运行期间，宿主机上的其他进程也会看到测试用的 `/etc/docker`。`./test.sh stop` 停止测试服务并解除本套件的 bind mount，宿主机原配置随即重新可见。
 
-`./test.sh init --chunksize 1MiB` 将共享块大小保存为 1 MiB。`start` 把该值传给 image-mirror，`seed` 用同一个值切块。比较同一镜像在不同块大小下的传输次数时，可在同一测试实例中按两种块大小分别预热。
+测试本分支时，将同次构建的 `libimage_mirror_sdk.so` 放入测试目录的 `lib/`，或通过 `./test.sh init --mooncake-lib-dir /path/to/sdk-libs` 指定动态库目录。
+
+`./test.sh init --chunksize 1MiB` 将 mirror 的单次 Range 读取窗口设为 1 MiB。新预热层只有一个 data 对象，更换窗口无需重新预热。
 
 ## 单独运行 Mooncake
 
@@ -72,7 +74,7 @@
 ./test.sh start
 ```
 
-`start` 在外部模式只连接配置的集群。本地模式另起专用的 master 和 storage。两种模式都由显式的 `seed` 命令写入测试数据。使用已有预热数据时可直接调用 `./test.sh docker pull`。验证自带 fixture 时使用独立测试集群，`seed` 会写入 turboOCI 的 manifest、整块元数据及原始层分块，特意保留一个空块用于回源测试。
+`start` 在外部模式只连接配置的集群。本地模式另起专用的 master 和 storage。两种模式都由显式的 `seed` 命令写入测试数据。使用已有预热数据时可直接调用 `./test.sh docker pull`。验证自带 fixture 时使用独立测试集群，`seed` 会写入 turboOCI 的 manifest、整块元数据及原始层对象。obd-baseline 用例有意省略一个原始层用于回源测试。
 
 ## 初始化与配置
 
@@ -80,7 +82,7 @@
 
 | init 参数 | 用途 |
 | --- | --- |
-| `--chunksize`（兼容 `--chunk-size`） | 代理和预热端共享的块大小，默认 256 KiB。接受字节整数或 KiB、MiB 后缀，范围为 1 字节至 16 MiB |
+| `--chunksize`（兼容 `--chunk-size`） | 代理单次读取窗口，默认 256 KiB。接受字节整数或 KiB、MiB 后缀，范围为 1 字节至 16 MiB |
 | `--mirror-listen-host`、`--mirror-port`、`--timeout` | image-mirror 监听地址、端口和单次读取超时 |
 | `--registry-listen-host`、`--registry-port` | 测试源仓监听地址与端口 |
 | `--tcmu-proxy` | TCMU 出站 HTTP CONNECT 代理，如 `http://127.0.0.1:7890`，默认直连 |
@@ -102,7 +104,7 @@
 ./test.sh start
 ```
 
-套件为该定制二进制同时设置 `p2pConfig.keepLocalCache=true`。TCMU 将读取过的原始压缩层区间缓存在 `data/cache`，再次打开层时可复用。首次打开冷层时，RegistryFS v2 向 `/accelerator/https://<registry>/v2/<repo>/blobs/<digest>` 请求 `Range: bytes=0-0`，后续未命中本地 blob 缓存的 Range 使用同一地址。代理从 Mooncake 取 info 和分块；缺块时由代理处理源仓鉴权和重定向。私有仓库缺块回源需要为 image-mirror 配置源仓凭据。该模式要求 accelerator 可用，失败时由 TCMU 向上层报告读错误。停止套件后可用 `./test.sh init --no-tcmu-registry-url --tcmu-proxy http://127.0.0.1:7890` 选回官方二进制和原有链路。
+套件为该定制二进制同时设置 `p2pConfig.keepLocalCache=true`。TCMU 将读取过的原始压缩层区间缓存在 `data/cache`，再次打开层时可复用。首次打开冷层时，RegistryFS v2 向 `/accelerator/https://<registry>/v2/<repo>/blobs/<digest>` 请求 `Range: bytes=0-0`，后续未命中本地 blob 缓存的 Range 使用同一地址。代理从 Mooncake 查询层长并按偏移读取；缺块时由代理处理源仓鉴权和重定向。私有仓库缺块回源需要为 image-mirror 配置源仓凭据。该模式要求 accelerator 可用，失败时由 TCMU 向上层报告读错误。停止套件后可用 `./test.sh init --no-tcmu-registry-url --tcmu-proxy http://127.0.0.1:7890` 选回官方二进制和原有链路。
 
 ## TCMU 首次源仓探测使用出站代理
 

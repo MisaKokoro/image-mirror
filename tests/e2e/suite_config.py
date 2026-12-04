@@ -31,7 +31,7 @@ def parse_chunksize(value):
 
 def add_chunksize(parser):
     parser.add_argument('--chunksize', '--chunk-size', dest='chunk_size', type=parse_chunksize,
-                        help='image-mirror 与预热端共用的块大小，如 1048576 或 1MiB，初始默认值为 256KiB')
+                        help='image-mirror 单次读取窗口（历史布局的块大小），如 1048576 或 1MiB，初始默认值为 256KiB')
 
 
 def save(path, value):

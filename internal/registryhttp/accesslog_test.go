@@ -53,7 +53,7 @@ func TestStorageAndOriginLogs(t *testing.T) {
 			site, event, key := match[1], match[2], match[3]
 			file := "repository.go"
 			switch {
-			case strings.HasSuffix(key, "/info"):
+			case strings.HasSuffix(key, "/info") || strings.HasSuffix(key, "/data"):
 				file = "blob_info.go"
 			case strings.Contains(key, "/chunks/"):
 				file = "blob.go"

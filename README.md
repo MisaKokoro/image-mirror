@@ -1,6 +1,6 @@
 # image-mirror
 
-面向沙箱内 containerd 和 OverlayBD 的只读 turboOCIv1 镜像站。进程使用 Mooncake C SDK 的 TCP 客户端读取对象。部署在可信沙箱网络中，入口共享同一个预热命名空间，当前没有按调用者或仓库鉴权。
+面向沙箱内 containerd 和 OverlayBD 的只读 turboOCIv1 镜像站。进程使用 Mooncake C++ SDK 的 TCP 客户端读取对象。部署在可信沙箱网络中，入口共享同一个预热命名空间，当前没有按调用者或仓库鉴权。
 
 ## 代码结构
 
@@ -25,29 +25,32 @@
 | `ref/docker.io/library/ubuntu:latest` | 转换后的 manifest 或 image index 的 digest，纯文本，无换行 |
 | `manifest/<digest>` | manifest 或 index 的原始 JSON 字节，摘要必须与 key 相符 |
 | `meta/<digest>` | config 或单个 turboOCI 压缩元数据包的完整原始字节 |
-| `blob/<digest>/info` | 原始压缩层总长，例如 `{"size":264141}` |
-| `blob/<digest>/chunks/<B>/<i>` | 原始压缩层的第 i 块，B 是十进制字节数。块号从 0 开始，尾块保留实际长度 |
+| `blob/<digest>/data` | 原始压缩 layer 的完整字节，一个可驱逐对象。长度由 SDK 查询。 |
 | `url/<sha256-digest>` | 可选重定向映射。摘要输入为 `scheme://host/escaped-path`，value 为 digest，兼容带 digest 的历史 JSON 对象 |
 
-预热端校验 manifest、config、元数据包和目标层的摘要，用 hard pin 保留 ref、manifest、meta 和 info，最后通过 upsert 发布 tag。索引及其子 manifest 分别存储。原始层按 `--chunksize` 切块，不同块大小的布局共享 info。元数据支持单对象超过 16 MiB，容量取决于集群分配器和 segment 的连续可用空间。Go 读取端按大对象长度临时注册接收缓冲区，config 和 turboOCI 元数据的 GET 可并发读取和返回，每个响应写出期间持有对应的对象数据。HEAD 仅读取对象长度。
+预热端校验摘要，用 hard pin 保留 ref、manifest 和 meta，最后发布 tag。整层对象需要 storage 的单个 segment 有足够连续空间。当前在 offset 分配器、TCP、内存副本上验证。镜像站以 SDK 的 `GetSize` 获取层长，缓存后用 `get_into_ranges` 读取 HTTP 请求指定的字节。超过单次读取窗口的请求会分段流式返回。对象缺失时按请求区间回源。
 
-同为 V1 的旧部署先预热新布局，再切换代理。迁移已存在的对象时确认 pin 状态，旧 info 的 `chunkSize` 和 `origin` 字段会被忽略。重定向记录原先只存 digest 或 digest 加 repository 的，仍能读取已缓存的块；回源时只使用本次请求携带的 URL。旧块及 origin key 的回收由部署单独安排。
+同一 V1 前缀内可渐进迁移。查询布局时优先检查 `data`，缺失则检查旧版 `blob/<digest>/info`，按原先的 `chunks/<B>/<i>` 规则读取历史数据。已缓存的旧布局在缓存淘汰或进程重启后重新选择。旧镜像站不能从新布局取层数据，先升级读取端再预热。config 和 turboOCI 元数据继续使用整对象读取。
 
 Docker 客户端负责展开短名。在配置了 hosts.toml 的 Docker 28.5.2 上，`docker pull ubuntu:latest` 和 `docker pull docker.io/library/ubuntu:latest` 都向代理发出 `HEAD /v2/library/ubuntu/manifests/latest?ns=docker.io`。代理从 `ns` 读取源仓域名（含端口），从路径读取仓库名和 tag 或 digest。Registry V2 的 manifest 和 blob 请求缺少有效的唯一 `ns` 时返回 400。OverlayBD 的原始 registry URL 已含源仓地址，可直接解析。Docker Hub 的 `registry-1.docker.io` 和 `index.docker.io` 按同一源仓 `docker.io` 寻址。
 
 manifest 支持按 tag 或 digest 的 GET/HEAD。tag 映射或 manifest 读取失败（含缺失、超时、内容损坏）统一返回 404 MANIFEST_UNKNOWN，由客户端 resolver 尝试原 registry。
 
-Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UNKNOWN，存储异常或摘要损坏返回 503。OverlayBD 的原始层入口解析内嵌 URL，以 info 的 size 生成带数字总长的 Content-Range，按块读取所需区间。对于 Kubernetes CDN 的 HTTPS 路径 `cdn.registry.k8s.io/containers/images/sha256:<hex>`，直接从路径提取 digest，忽略临时查询参数。Docker Hub 使用 `production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/<前两位>/<hex>/data` 时，代理校验分片目录并按层 digest 读块。缺块时向 `/accelerator/` 后的完整 URL 请求所缺区间，保留转义路径和查询串，忽略旧 info 或 URL 映射里的源仓字段。未登记且无法定位 digest 的下载 URL 可直接转发。缺 info 时向同一地址获取层大小（registry HEAD，签名下载 URL 使用首字节 GET）。回源响应必须是长度和区间均正确的 206。返回部分数据后出错会中断传输。
+Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UNKNOWN，存储异常或摘要损坏返回 503。OverlayBD 的原始层入口解析内嵌 URL，以层总长 生成带数字总长的 Content-Range，按偏移读取所需区间。对于 Kubernetes CDN 的 HTTPS 路径 `cdn.registry.k8s.io/containers/images/sha256:<hex>`，直接从路径提取 digest，忽略临时查询参数。Docker Hub 使用 `production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/<前两位>/<hex>/data` 时，代理校验分片目录并按层 digest 读块。缺块时向 `/accelerator/` 后的完整 URL 请求所缺区间，保留转义路径和查询串，忽略旧 info 或 URL 映射里的源仓字段。未登记且无法定位 digest 的下载 URL 可直接转发。缺 info 时向同一地址获取层大小（registry HEAD，签名下载 URL 使用首字节 GET）。回源响应必须是长度和区间均正确的 206。返回部分数据后出错会中断传输。
 
 ## 构建与运行
 
-在仓库根目录用 Go 1.26 和 C 编译器构建。将 `-I` 后的路径换成 `store_c.h` 所在目录，`-L` 后的路径换成 `libmooncake_store.so` 所在目录。
+使用 Go 1.26 和与集群匹配的 Mooncake C++ SDK 源码、构建依赖。以下命令在仓库根目录执行，`$SDK_BUILD` 指向专供 mirror 使用的 SDK 构建目录，沿用该 SDK 所需的 CMake 配置（编译器、依赖路径和传输后端选项）。CMake 3.19 或更高版本可在原版 SDK 构建中附加本仓库的适配库目标。
 
 ```sh
-CGO_ENABLED=1 CGO_CFLAGS="-I/path/to/include" CGO_LDFLAGS="-L/path/to/lib" go build -tags mooncake -o image-mirror .
+cmake -S "$MOONCAKE_SRC" -B "$SDK_BUILD" -DWITH_STORE=ON -DBUILD_SHARED_LIBS=OFF \
+  -DCMAKE_PROJECT_mooncake_INCLUDE="$PWD/native/mooncake/attach.cmake"
+cmake --build "$SDK_BUILD" --target image_mirror_sdk -j
+export LD_LIBRARY_PATH="$SDK_BUILD:${LD_LIBRARY_PATH:-}"
+CGO_ENABLED=1 CGO_LDFLAGS="-L$SDK_BUILD" go build -tags mooncake -o image-mirror .
 ```
 
-启动时，系统需要能找到 Mooncake 动态库及其依赖。如果它们位于非系统目录，将相应目录加入 `LD_LIBRARY_PATH`。配置好 Mooncake 地址后运行：
+部署时随 mirror 提供 `libimage_mirror_sdk.so` 及其动态依赖（可用 `ldd` 查看）。适配库持有一个 C++ RealClient，元数据读取和 layer 区间读取共用其注册缓冲区池。配置好 Mooncake 地址后运行：
 
 ```sh
 ./image-mirror -listen "$MIRROR_LISTEN" -master "$MOONCAKE_MASTER" \
@@ -74,7 +77,7 @@ CGO_ENABLED=1 CGO_CFLAGS="-I/path/to/include" CGO_LDFLAGS="-L/path/to/lib" go bu
 
 `--protocol tcp` 选择 image-mirror 读取 Mooncake 对象时的传输协议，目前支持 TCP。省略该参数时默认使用 TCP。客户端启动时选择一次协议，所有读取 worker 共用该客户端。增加 UB、RDMA 等协议时，在 `internal/objectstore/mooncake/transport.go` 中添加对应的客户端初始化逻辑。
 
-`--chunksize` 默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
+`--chunksize` 设置单次 SDK Range 的最大长度，读取历史分块时仍需与历史块大小一致。默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
 
 并发读取参数：
 
@@ -93,9 +96,9 @@ CGO_ENABLED=1 CGO_CFLAGS="-I/path/to/include" CGO_LDFLAGS="-L/path/to/lib" go bu
 tail -f logs/mirror.log | grep --line-buffered -E 'mooncake_(read|result)|blob_info_cache|origin_(start|http|result)'
 ```
 
-日志使用 klog 原生格式，行首包含级别、时间、进程号和 `文件.go:行号`，随后是事件名和结构化字段。`mooncake_read` 和对应的 `mooncake_result` 显示发起该次对象查询的同一行代码，例如 `blob.go` 中读取 chunk 的位置。按 `request_id` 关联同一次 HTTP 请求。字段 `client="docker"` 表示 Registry V2 入口，`client="overlaybd"` 表示 accelerator 入口。`mooncake_read` 在提交存储读取时打印完整 key 和操作（`get` 或 `size`），`mooncake_result` 记录 `hit`、`miss` 或 `error`。一次跨块 Range 会出现多个 chunk key；命中镜像站进程内的总长度缓存时会看到 `blob_info_cache`，并发请求共用一次 info 查询时可看到 `result="shared"`。
+日志使用 klog 原生格式，行首包含级别、时间、进程号和 `文件.go:行号`，随后是事件名和结构化字段。`mooncake_read` 和对应的 `mooncake_result` 显示发起该次对象查询的同一行代码，例如 `blob.go` 中读取 chunk 的位置。按 `request_id` 关联同一次 HTTP 请求。字段 `client="docker"` 表示 Registry V2 入口，`client="overlaybd"` 表示 accelerator 入口。`mooncake_read` 在提交存储读取时打印完整 key 和操作（`get` 或 `size`），`mooncake_result` 记录 `hit`、`miss` 或 `error`。一个大的 Range 可出现同一 data key 的多条 get_range 记录，offset 和 length 标识每次实际读取的范围；命中镜像站进程内的总长度缓存时会看到 `blob_info_cache`，并发请求共用一次 info 查询时可看到 `result="shared"`。
 
-`origin_start` 给出触发回源的 key、主机、原因（`chunk_missing`、`info_missing` 或 `url_mapping_missing`）和回源区间。`origin_http` 记录已知 digest 的源站读取收到的 HTTP 状态，`origin_result` 记录本次回源结果。直转未知 digest 的下载请求在 `origin_result` 中记录上游状态（0 表示未收到响应）。日志省略下载路径、查询串和鉴权头。manifest 缺失时 mirror 返回 404，后续 Docker 自行回源的请求只能从 Docker 侧观测。
+`origin_start` 给出触发回源的 key、主机、原因（`layer_missing`、`chunk_missing`、`info_missing` 或 `url_mapping_missing`）和回源区间。`origin_http` 记录已知 digest 的源站读取收到的 HTTP 状态，`origin_result` 记录本次回源结果。直转未知 digest 的下载请求在 `origin_result` 中记录上游状态（0 表示未收到响应）。日志省略下载路径、查询串和鉴权头。manifest 缺失时 mirror 返回 404，后续 Docker 自行回源的请求只能从 Docker 侧观测。
 
 ## 客户端配置
 

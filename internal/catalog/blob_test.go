@@ -104,4 +104,8 @@ func TestBlobReadBoundaries(t *testing.T) {
 	t.Fatal("missing cancellation error")
 }
 
-func (f readObject) Size(context.Context, string) (int64, error) { panic("unexpected size query") }
+func (f readObject) Size(context.Context, string) (int64, error) { return 0, fs.ErrNotExist }
+
+func (f readObject) GetRange(context.Context, string, int64, int64) ([]byte, error) {
+	panic("legacy blob used range API")
+}

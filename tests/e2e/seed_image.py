@@ -66,10 +66,10 @@ def preheat(ref, cfg, convertor, env, cached):
         raise ValueError(f'{ref} 的 turboOCI 层与源镜像不匹配')
     master, metadata = connection(cfg)
     with Writer(cfg['local_ip'], metadata, master) as store:
-        seed_manifest(store, root, root, {'digest': converted}, cfg['chunk_size'], missing=None)
+        seed_manifest(store, root, root, {'digest': converted}, missing=None)
         store.write('ref/' + ref, converted.encode())
         print(f'Preheated {ref} -> {converted} (linux/arm64, {len(targets)} layers, '
-              f'{store.count} Mooncake writes, chunksize={cfg["chunk_size"]})', flush=True)
+              f'{store.count} Mooncake writes)', flush=True)
 
 
 def main():

@@ -1,6 +1,7 @@
 """Mooncake V1 test writer. Use the Python SDK for hard pin and ref upsert."""
 import ctypes
 import importlib.util
+import mmap
 import json
 import sysconfig
 
@@ -51,6 +52,32 @@ class Writer:
                 self.client.unregister_buffer(ctypes.addressof(self.buf))
             self.buf = new
         return ctypes.addressof(self.buf)
+
+    def write_layer(self, digest, layer):
+        name = self.prefix + f'blob/{digest}/data'
+        with mmap.mmap(layer.fileno(), 0, access=mmap.ACCESS_COPY) as source:
+            length = len(source)
+            address = ctypes.addressof(ctypes.c_char.from_buffer(source))
+            rc = self.client.register_buffer(address, length)
+            if rc:
+                raise RuntimeError(f'register {length} bytes for {name}: {rc}')
+            try:
+                rc = self.client.put_from(name, address, length, self.evictable)
+                if rc not in (0, -705):
+                    raise RuntimeError(f'write {name} ({length} bytes): {rc}')
+            finally:
+                self.client.unregister_buffer(address)
+            if self.client.get_size(name) != length:
+                raise RuntimeError(f'conflicting or unavailable layer: {name}')
+            # Verify immutable duplicates too, without a second layer-sized allocation.
+            window = min(4 << 20, length)
+            dest = self.reserve(window)
+            for offset in range(0, length, window):
+                n = min(window, length - offset)
+                got = self.client.get_into_ranges([dest], [[name]], [[[0]]], [[[offset]]], [[[n]]])
+                if got != [[[n]]] or self.buf[:n] != source[offset:offset+n]:
+                    raise RuntimeError(f'layer verification failed: {name} at {offset}')
+        self.count += 1
 
     def size(self, key):
         return self.client.get_size(self.prefix + key)

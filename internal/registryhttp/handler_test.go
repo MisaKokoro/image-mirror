@@ -33,6 +33,17 @@ func (s objects) Get(_ context.Context, k string) ([]byte, error) {
 	return b, nil
 }
 
+func (s objects) GetRange(ctx context.Context, key string, offset, length int64) ([]byte, error) {
+	data, err := s.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if offset < 0 || length < 0 || length > int64(len(data)) || offset > int64(len(data))-length {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return data[offset : offset+length], nil
+}
+
 func (s objects) Size(ctx context.Context, key string) (int64, error) {
 	b, err := s.Get(ctx, key)
 	return int64(len(b)), err
@@ -90,7 +101,7 @@ func TestManifest(t *testing.T) {
 	}
 }
 
-type failedStore struct{}
+type failedStore struct{ objects }
 
 func (failedStore) Get(context.Context, string) ([]byte, error) { return nil, context.DeadlineExceeded }
 func (failedStore) Size(context.Context, string) (int64, error) { return 0, context.DeadlineExceeded }
@@ -267,7 +278,7 @@ func TestMissingBlobLayout(t *testing.T) {
 	target := "/accelerator/" + origin.URL + path
 	w := request(m, "GET", target, "bytes=-4")
 	if w.Code != 206 || w.Body.String() != "6789" || w.Header().Get("Content-Range") != "bytes 6-9/10" ||
-		fmt.Sprint(requests) != "[HEAD  GET bytes=6-7 GET bytes=8-9]" {
+		fmt.Sprint(requests) != "[HEAD  GET bytes=6-9]" {
 		t.Fatal(w, requests)
 	}
 	requests = nil
@@ -402,5 +413,50 @@ func TestDockerCloudFrontLayer(t *testing.T) {
 		if w := request(m, "GET", "/accelerator/"+target, "bytes=3-5"); w.Code != 404 {
 			t.Fatal(target, w)
 		}
+	}
+}
+
+// Fail if a whole-layer GET sneaks into a bounded range read.
+type rangeOnly struct {
+	objects
+	spans [][2]int64
+}
+
+func (s *rangeOnly) Get(ctx context.Context, key string) ([]byte, error) {
+	if strings.HasSuffix(key, "/data") {
+		panic("full layer GET")
+	}
+	return s.objects.Get(ctx, key)
+}
+func (s *rangeOnly) GetRange(ctx context.Context, key string, offset, length int64) ([]byte, error) {
+	s.spans = append(s.spans, [2]int64{offset, length})
+	return s.objects.GetRange(ctx, key, offset, length)
+}
+func TestWholeLayerRangesAndEviction(t *testing.T) {
+	data := "0123456789"
+	d := digest.FromString(data).String()
+	key := "blob/" + d + "/data"
+	store := &rangeOnly{objects: objects{key: []byte(data)}}
+	var originRanges []string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/" {
+			return
+		}
+		if r.Method == "GET" {
+			originRanges = append(originRanges, r.Header.Get("Range"))
+		}
+		http.ServeContent(w, r, "layer", time.Time{}, strings.NewReader(data))
+	}))
+	defer origin.Close()
+	m := registryhttp.New(catalog.New(store, 4, time.Second, upstream.Open, 32), upstream.DownloadClient(time.Second))
+	target := "/accelerator/" + origin.URL + "/v2/team/demo/blobs/" + d
+	w := request(m, "GET", target, "bytes=3-8")
+	if w.Code != 206 || w.Body.String() != "345678" || fmt.Sprint(store.spans) != "[[3 4] [7 2]]" || len(originRanges) != 0 {
+		t.Fatal(w.Code, w.Body.String(), store.spans, originRanges)
+	}
+	delete(store.objects, key)
+	w = request(m, "GET", target, "bytes=-3")
+	if w.Code != 206 || w.Body.String() != "789" || w.Header().Get("Content-Range") != "bytes 7-9/10" || fmt.Sprint(originRanges) != "[bytes=7-9]" {
+		t.Fatal(w, originRanges)
 	}
 }
