@@ -1,91 +1,60 @@
 # image-mirror 与预热端的 Mooncake 存储协议 V1
 
-本分支新增整层布局：原始压缩 layer 写入 `image-mirror/v1/blob/<D>/data`，以 SDK 查询长度并按 Range 读取。新预热仅为每个原始层写一个对象。下文的 info、chunks 规则用于兼容旧数据。部署和迁移见 [README](README.md)。
+本协议适用于 `feat/cpp-sdk-layer-range`。每个原始压缩层按内容摘要存为一个 Mooncake 对象。OverlayBD 请求其中一段数据时，image-mirror 查询对象长度，通过 Mooncake C++ SDK 直接读取指定偏移和长度。所有 key 共用固定前缀 `image-mirror/v1/`。
 
+## 对象与 key
 
-本文约定预热端写哪些对象，以及 image-mirror 如何从 Docker 或 OverlayBD 的请求定位这些对象。公共前缀固定为 `image-mirror/v1/`。Docker 使用 Registry V2 API，OverlayBD 的官方 `p2pConfig.address` 配置为镜像站的 `/accelerator` 地址，例如 `http://127.0.0.1:22888/accelerator`。
+下表省略公共前缀。摘要均保留算法名和冒号，例如 `sha256:<64 位小写十六进制>`。`R` 是完整的源仓和仓库路径，保留显式端口，例如 `127.0.0.1:22886/library/busybox`。
 
-**实现状态**：开发分支 `feat/mooncake-registry-mirror` 已实现此布局。Docker 的 config 和 turboOCI 元数据包各自按 digest 整存，OverlayBD 原始层继续分块，总长度记录在 `blob/<D>/info`。
+| Key 后缀 | 如何生成 | Value 与保留策略 |
+| --- | --- | --- |
+| `ref/<R>:<tag>` | 使用客户端拉取的完整镜像名，例如 `ref/docker.io/library/busybox:1.36.1` | 转换后的 manifest 或 image index 的完整 digest，纯文本、无换行。hard pin，允许更新 tag。 |
+| `manifest/<M>` | 对转换工具输出的 manifest 或 index 的原始 JSON 字节计算摘要 M | 同一份原始 JSON 字节。hard pin。index 引用的子 manifest 按各自摘要单独写入。 |
+| `meta/<D>` | D 取自转换后 manifest 的 `config.digest` 或 `layers[].digest` | 完整 config JSON 或完整 turboOCI 元数据包。每个 digest 一个对象，hard pin。 |
+| `blob/<D>/data` | D 取自同一层的 `annotations["containerd.io/snapshot/overlaybd/turbo-oci/target-digest"]` | 原始压缩层从偏移 0 到末尾的字节，长度即 Mooncake value 的字节数。整个对象可驱逐。 |
+| `url/<H>`（可选） | H 是对 `scheme://host/escaped-path` 的精确字符串计算的 SHA-256，含 `sha256:` 前缀。计算时省略查询串，保留显式端口和路径转义。 | 原始层 digest 的纯文本。读取端也接受含 `digest` 字段的历史 JSON。仅在该稳定地址唯一标识一个层时登记。 |
 
-## 1. Key 总表
+同一 digest 的内容可以跨仓库、跨 tag 复用。单层、单平台、单 tag 的镜像通常涉及五个对象：一个 ref、一个 manifest、一个 config、一个 turboOCI 元数据包和一个原始层。config 和元数据包里的文件均保持转换工具输出的字节形式。
 
-表中省略公共前缀。所有 digest 都保留算法和冒号，如 `sha256:<64 位小写十六进制>`。`R` 表示完整的源仓和仓库路径，如 `127.0.0.1:22886/obd-baseline`。`B` 是代理与预热端约定的原始层有效块大小，以十进制字节数编码（例如 `65536`）。块号 `i` 从 0 开始，用无前导零的十进制表示。
+## 预热与发布
 
+1. 获取原始镜像并转换为 turboOCI。保留转换后 manifest 的原始字节。使用对外的镜像名生成 ref，临时转换仓库的名字仅用于获取转换产物。
+2. 解析 manifest 描述符，校验 config 和各层元数据包的大小及 digest，分别整存到 `meta/<D>`。对每个 target digest 取得原始压缩层，校验摘要，整存到 `blob/<D>/data`。按内容寻址的重复写入应验证已有内容。
+3. 写入并校验 manifest；若发布 index，先准备其引用的子 manifest。所有依赖写入成功后，最后更新并验证 `ref/<R>:<tag>`。依赖写入失败时停止发布该 tag。
 
-| Key 后缀                    | 何时生成                                         | Value                                                     | 保留策略                          |
-| ------------------------- | -------------------------------------------- | --------------------------------------------------------- | ----------------------------- |
-| `ref/<R>:<tag>`           | 发布一个有 tag 的镜像时                               | 转换后的 manifest 或 image index 的完整 digest，纯文本、无换行            | 保留当前映射，允许 tag 更新              |
-| `manifest/<M>`            | 对 manifest 或 index 的原始 JSON 字节计算 digest 得到 M | 原始 JSON 字节；重新序列化可能改变 digest                               | pin；index 引用的子 manifest 也分别写入 |
-| `meta/<D>`                | D 来自镜像 config 或转换后的 turboOCI 元数据包描述符         | 描述符指向的完整原始字节，包括完整的 config JSON 或整个压缩元数据包；每个 digest 对应一个对象 | pin 整个对象                      |
-| `blob/<D>/info`           | 对原始压缩层 D 记录一次，与分块布局无关                        | JSON 只写总字节数 `size`                  | pin                           |
-| `blob/<D>/chunks/<B>/<i>` | 对原始压缩层 D 按 B 切块；B 取自 `--chunksize`           | 对应区间的原始字节，尾块保留实际长度                                        | 可以驱逐，缺失区间可回源                  |
+当前 TCP 内存存储使用 offset 分配器时，单个 segment 需要有足够连续空间容纳整层。在测试机上已验证 1 GiB 原始层整存并按区间读取。`--chunksize` 在整层布局中只控制读取窗口；调节窗口无需改 key 或重新预热。
 
+## Docker 和 OverlayBD 怎样读取
 
-常规拉取只用前五种 key 形式。分块按内容 digest 和块大小共享，info 按内容 digest 共享。每次下载的回源地址来自 TCMU 请求中 `/accelerator/` 后的完整 URL。不同源仓的同名 tag 各有自己的 ref。
+| 请求 | 读取路径与缺失行为 |
+| --- | --- |
+| Docker `GET/HEAD /v2/<repo>/manifests/<tag>?ns=<registry>` | 从唯一的 `ns` 和仓库路径得到 R，先读 ref，再读 manifest。按 digest 请求时直接读 manifest。对有效请求，映射或 manifest 读取失败返回 `404 MANIFEST_UNKNOWN`，Docker resolver 可尝试源仓。 |
+| Docker `GET/HEAD /v2/<repo>/blobs/<D>?ns=<registry>` | config 和 turboOCI 元数据包均读 `meta/<D>`。HEAD 查询对象长度；GET 读取整对象并校验摘要，再按 HTTP 请求返回。缺失返回 `404 BLOB_UNKNOWN`，存储或完整性错误返回 503，由预热端恢复。 |
+| OverlayBD `GET/HEAD /accelerator/<完整下载 URL>` | 从标准 Registry blob 路径或已识别的 CDN 路径解析原始层 D。布局缓存未命中时先查询 `blob/<D>/data` 的对象长度 N。HEAD 用 N 生成响应头；GET 用 `get_into_ranges` 从同一 key 读取所需区间。 |
 
-## 2. 怎样识别和写入数据
+Docker 负责将短名展开，例如 `busybox:1.36.1` 对应 `ns=docker.io`、仓库路径 `library/busybox`。已识别的 HTTPS CDN 路径包括 Kubernetes 的 `cdn.registry.k8s.io/containers/images/<D>` 和 Docker Hub 的 `production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/<前两位>/<64位摘要>/data`。其他下载 URL 可通过可选的 `url/<H>` 找到 D；映射缺失时直接转发本次 GET/HEAD 和 Range。
 
-预热程序解析 manifest 时就知道每个 digest 的角色。以测试镜像 `127.0.0.1:22886/obd-baseline:warm` 为例，下表的 digest 为便于对照做了缩写，实际 key 使用完整值。
+**读取示例。** 测试套件 ARM64 BusyBox 的 `fixture/turbo-busybox/manifest.json` 的摘要为 `sha256:95731a5945f93828b7bacb622170a708ddebda66b2bec014e80fd80d20115126`。`layers[0].digest` 指向 92,513 字节的元数据包，其 `target-digest` 则指向 1,896,265 字节的原始压缩层。以下请求以测试 registry 为下载地址。
 
-
-| 从哪里取得 digest                                                                   | 示例                     | 写入位置                                                                    |
-| ------------------------------------------------------------------------------ | ---------------------- | ----------------------------------------------------------------------- |
-| 转换后的 manifest 自身的摘要                                                            | `sha256:71a0c85d893a…` | JSON 写入 `manifest/<M>`，对外的 `ref/127.0.0.1:22886/obd-baseline:warm` 指向 M |
-| `config.digest`                                                                | `sha256:68b24420aec3…` | 镜像 config 写入 `meta/<D>`                                                 |
-| turboOCI 的 `layers[0].digest`                                                  | `sha256:159e4d4cbdc3…` | 转换后的压缩元数据包写入 `meta/<D>`，value 为完整压缩包                                    |
-| 同一层的 `annotations["containerd.io/snapshot/overlaybd/turbo-oci/target-digest"]` | `sha256:f689492aecf5…` | 总长写入 `blob/<D>/info`，压缩字节写入 `blob/<D>/chunks/<B>/<i>`                   |
-
-
-元数据包里的 `ext4.fs.meta`、`gzip.meta` 等文件保持原有打包形式。预热端校验描述符的大小和 digest，直接将该字节串作为 `meta/<D>` 的 value。
-
-按 digest 写入的内容应支持幂等重试。先写入所需对象，确认所有 meta、原始层 info、manifest 和所需索引均已写入并按策略 pin 后，最后发布 tag 映射。若任一元数据对象因容量或缓冲区限制写入失败，本次预热报错，保留此前已发布的 tag 映射。pin 需要由预热程序和集群执行。
-
-## 3. 对象大小与分块布局
-
-**元数据整存。** `--chunksize` 只控制原始层。实测生成的 turboOCI 元数据包大小为 19,655,493 字节，按本协议作为一个 `meta/<D>` 对象写入。目标机在使用 offset 分配器和一个空闲的 256 MiB segment 时，通过 C SDK 将 16 MiB + 1 字节、64 MiB 和 256 MiB 的单对象成功写入、完整读回并验证摘要。生产环境的可写大小取决于分配器及单个 segment 的可用连续空间。
-
-测试预热端按 value 长度注册缓冲区。代理读取大对象时按实际长度临时注册接收缓冲区，HEAD 只查询对象长度。代理一次处理一个 meta GET，以限制并发内存占用。目标机已通过新代理完整读回 19,655,493 字节的元数据包并核对摘要。
-
-**原始层 info。** 新预热端按原始压缩层 digest 写入下列 UTF-8 JSON，使用 hard pin。下面是 ARM64 `registry.k8s.io/pause:3.10` 的实值。
-
-```json
-{"size":264141}
+```http
+GET /accelerator/http://127.0.0.1:22886/v2/library/busybox/blobs/sha256:821d9dafb26dc8e4afce2273366520f49e38f8f679a72fc512f2a83e62f442b7 HTTP/1.1
+Range: bytes=4096-8191
 ```
 
-`size` 是压缩层总字节数，必须为非负整数。同一 digest 的不同分块布局和仓库共用此记录。新预热端只写 size，旧记录中的 `sourceRepositoryURL` 或其他扩展字段由读取端忽略。预热工具可直接使用原始镜像引用生成 ref，无需推断源仓的 HTTP 协议或下载地址。
-
-**原始层 chunk。** 第 i 块的 value 是原始压缩层的字节区间 `[i*B, min((i+1)*B, N))`。块号为 `offset / B`（整数除法），块内偏移为 `offset % B`。例如 B=65536 且剩余数据足够时，第 1 块的首字节是原始偏移 65536，value 恰好占 65536 字节。预热端和代理按 `min(B, N - i*B)` 校验有效块长度。N=0 时写入 size 为 0 的 info，无需数据块。
-
-## 4. 由请求定位 key
-
-
-| 请求入口                                              | 定位与响应                                                                                                                                        |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Docker `/v2/<repo>/manifests/<tag>?ns=<registry>` | 用 ns 和 repo 拼出 R，查 `ref/<R>:<tag>`，再查 `manifest/<M>`。按 digest 请求时直接查 manifest。对有效请求，映射或 manifest 读取失败返回 `404 MANIFEST_UNKNOWN`，由 Docker 尝试源仓 |
-| Docker `/v2/<repo>/blobs/<D>?ns=<registry>`       | config 和各层元数据包均定位到单个 `meta/<D>`。HEAD 用 Mooncake 对象长度生成 Content-Length；完整 GET 返回整个 value。元数据缺失直接报错，由预热端恢复                                     |
-| OverlayBD `/accelerator/<原始 registry blob URL>`               | 从 URL 取得协议、源仓、仓库路径和 D。读取 `blob/<D>/info` 的 `size` 字段取得 N，再用 `--chunksize` 和请求区间定位 `blob/<D>/chunks/<B>/<i>`。命中时直接返回所需字节，缺块时向请求中的源仓请求对应区间       |
-| OverlayBD `/accelerator/https://cdn.registry.k8s.io/containers/images/<D>?rid=…` | 识别该 HTTPS 主机（含显式 443）及固定路径，校验完整 SHA-256，直接用 D 取 info 和分块。按请求 Range 读取，临时查询串不参与寻址。 |
-| Docker Hub 的 `https://production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/<前两位>/<64位十六进制>/data` | 校验分片目录与摘要前两位一致，再按原始层 digest 和 Range 读取 Mooncake。缺块时保留完整签名 URL 补读。 |
-| 其他非标准下载 URL | 若部署登记了稳定 URL 到 digest 的映射，可使用该映射。没有映射时向请求携带的完整下载 URL 直接转发 Range。只在主机和路径能唯一标识对象时使用忽略查询串的映射。 |
-
-
-
-Docker 负责展开短名。例如镜像站收到 `/v2/library/ubuntu/manifests/latest?ns=docker.io`，对应 `ref/docker.io/library/ubuntu:latest`。直接 Registry V2 请求需要明确的源仓；代理不补默认仓库或 `library/`。对于普通 OCI 镜像在 Docker blob 入口的独立加速策略，本文只约定上述 turboOCI 发布流程。
-
-**缺块使用本次请求的下载地址。** 识别出 D 后，按原有布局读取命中块；缺块时以原始转义路径和原始查询串向同一 URL 请求缺失区间。标准 registry blob URL 支持 registry 鉴权；CDN 下载直接使用本次 URL 携带的授权信息。若 URL 无法识别 D 且没有已登记的映射，向该 URL转发本次 GET/HEAD 及 Range，跳过 Mooncake 数据块。代理跟随 HTTP 重定向，下载主机由请求 URL 和重定向响应决定。获取数据时保留查询参数，包括顺序、重复参数与转义。临时 URL 失效时本次补读失败，重试需要客户端提供有效的下载 URL。URL 映射只用来识别 digest，回源不使用映射中的仓库。成功补读的字节不回写 Mooncake。
-
-**OverlayBD 的首字节探测必须返回数字总长。** 已在启用 `p2pConfig` 的官方 TCMU v1.0.18 验证过：`bytes 0-0/*` 导致远端层打开失败。对总长 28,738,093 字节的层，正确响应为：
+命中时，镜像站从 `image-mirror/v1/blob/sha256:821d9dafb26dc8e4afce2273366520f49e38f8f679a72fc512f2a83e62f442b7/data` 读取 offset 4096、length 4096（假设窗口至少 4096 字节），返回以下响应头及这 4096 字节。
 
 ```http
 HTTP/1.1 206 Partial Content
-Content-Range: bytes 0-0/28738093
-Content-Length: 1
+Content-Range: bytes 4096-8191/1896265
+Content-Length: 4096
 ```
 
-代理可按 D 缓存已校验的 N，连续 Range 请求复用该长度。HEAD、后缀 Range（如 `bytes=-4096`）和越界判断使用同一个 N。若原始层 info 缺失，可从请求指向的源仓通过 HEAD 或带数字总长的 Range 响应获取 N。起点有效而终点超界时截到末尾；起点超界时返回 `416` 和 `Content-Range: bytes */N`。代理校验回源区间、总长及响应长度，已发送部分数据后发生错误则中断响应。
+超过窗口的请求按升序从同一对象读取多个区间。镜像站可按 D 缓存成功取得的层长和布局。数字总长同样用于 TCMU 首字节探测、后缀 Range 和越界判断。请求起点越界时返回 416 和 `Content-Range: bytes */N`。
 
-## 5. 保持 V1 时的切换边界
+## 驱逐、回源与旧数据
 
-- 根前缀继续使用 `image-mirror/v1/`。旧原始层 key 是 `blob/<D>/chunks/<i>`，新 key 多了 `<B>` 一级。两种 chunk value 都是原始字节。已带源仓字段的旧 info 可直接读取，无须迁移。通过旧 key 迁移块时须先核对旧布局的实际块大小。
-- `ref` 和 `manifest` 的 key 保持原规则。新布局上线前，应针对已有 ref 将旧布局中的 config 和元数据包分别按 digest 校验并整存到 `meta/<D>`，并准备原始层的新分块 key，再切换读取端。若需要滚动升级，预热端需在过渡期同时供应旧、新读者依赖的布局。
-- 确认旧代理退出后，再单独安排旧布局的回收。本文不触发迁移、删除或运行服务变更。
+- **驱逐后的读取。** 即使层长度已缓存，读取窗口时仍可能遇到对象已驱逐。此时镜像站从本次请求的 `/accelerator/` 后取得完整 URL，按所需区间回源，保留原始查询串和签名，可跟随重定向。补读的数据仅用于本次响应。若新旧布局均缺失，则从该 URL 获取总长（标准 registry 用 HEAD，签名下载地址用首字节 Range），再读取请求区间。存储超时、损坏等错误按异常处理。
+- **兼容已有分块。** 布局查询时仅在 `blob/<D>/data` 缺失后读取历史 `blob/<D>/info`。其中 `{"size":N}` 给出非负总字节数。旧数据块 key 为 `blob/<D>/chunks/<B>/<i>`，B 是旧预热块大小，i 是从 0 开始的块号，均为十进制。偏移 p 对应块号 `p / B`（整数除法）。代理按旧块大小读取完整块并截取所需区间，缺块按请求 URL 补读。读取旧布局时 `--chunksize` 必须与 B 一致。
+- **滚动升级。** 先部署支持整层读取的镜像站，再将预热端切到整层写入。新预热只为原始层写 `data`，省去 `info`、各个 chunk 和源站地址记录。旧布局已被进程缓存时，缓存项淘汰或进程重启后才会重新选择布局。旧代理退出后可按部署计划回收历史分块。
+
+预热实现见 [seed.py](tests/e2e/seed.py) 和 [seed_store.py](tests/e2e/seed_store.py)。布局选择与区间读取见 [blob_info.go](internal/catalog/blob_info.go) 和 [blob.go](internal/catalog/blob.go)。

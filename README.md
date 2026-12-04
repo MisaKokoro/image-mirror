@@ -18,6 +18,8 @@
 
 ## 预热端存储约定
 
+预热发布顺序、完整 key 规则和 BusyBox 的 Range 读取示例见 [Mooncake 镜像存储协议 V1](Mooncake镜像存储协议-V1.md)。
+
 所有 key 共用固定的布局版本 `image-mirror/v1/`。代理和预热端自动生成下列后缀。升级前使用其他存储前缀的部署需要把对象迁移到该路径或重新预热。
 
 | Key | Value |
@@ -36,7 +38,7 @@ Docker 客户端负责展开短名。在配置了 hosts.toml 的 Docker 28.5.2 �
 
 manifest 支持按 tag 或 digest 的 GET/HEAD。tag 映射或 manifest 读取失败（含缺失、超时、内容损坏）统一返回 404 MANIFEST_UNKNOWN，由客户端 resolver 尝试原 registry。
 
-Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UNKNOWN，存储异常或摘要损坏返回 503。OverlayBD 的原始层入口解析内嵌 URL，以层总长 生成带数字总长的 Content-Range，按偏移读取所需区间。对于 Kubernetes CDN 的 HTTPS 路径 `cdn.registry.k8s.io/containers/images/sha256:<hex>`，直接从路径提取 digest，忽略临时查询参数。Docker Hub 使用 `production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/<前两位>/<hex>/data` 时，代理校验分片目录并按层 digest 读块。缺块时向 `/accelerator/` 后的完整 URL 请求所缺区间，保留转义路径和查询串，忽略旧 info 或 URL 映射里的源仓字段。未登记且无法定位 digest 的下载 URL 可直接转发。缺 info 时向同一地址获取层大小（registry HEAD，签名下载 URL 使用首字节 GET）。回源响应必须是长度和区间均正确的 206。返回部分数据后出错会中断传输。
+Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UNKNOWN，存储异常或摘要损坏返回 503。OverlayBD 的原始层入口解析内嵌 URL，以层总长生成带数字总长的 Content-Range，按偏移读取所需区间。对于 Kubernetes CDN 的 HTTPS 路径 `cdn.registry.k8s.io/containers/images/sha256:<hex>`，直接从路径提取 digest，忽略临时查询参数。Docker Hub 使用 `production.cloudfront.docker.com/registry-v2/docker/registry/v2/blobs/sha256/<前两位>/<hex>/data` 时，代理校验分片目录并按层 digest 读取对象区间。原始层或历史分块缺失时向 `/accelerator/` 后的完整 URL 请求所缺区间，保留转义路径和查询串，忽略旧 info 或 URL 映射里的源仓字段。未登记且无法定位 digest 的下载 URL 可直接转发。整层对象和历史 info 均缺失时向同一地址获取层大小（registry HEAD，签名下载 URL 使用首字节 GET）。回源响应必须是长度和区间均正确的 206。返回部分数据后出错会中断传输。
 
 ## 构建与运行
 
@@ -162,7 +164,7 @@ CGO_ENABLED=1 CGO_LDFLAGS="-L$SDK_STATIC_BUILD" go build -tags mooncake -o image
 
 并发读取参数：
 
-- `--read-workers` 默认 4，范围 1–64。所有请求共享一个 Mooncake 客户端，每个 worker 有独立的 16 MiB 注册缓冲区。常驻读取缓冲区总量为 worker 数 × 16 MiB，大对象和 HTTP 响应另外占用内存。单个 Range 仍按块号顺序返回。
+- `--read-workers` 默认 4，范围 1–64。所有请求共享一个 Mooncake 客户端，每个 worker 有独立的 16 MiB 注册缓冲区。常驻读取缓冲区总量为 worker 数 × 16 MiB，大对象和 HTTP 响应另外占用内存。单个 Range 按偏移顺序返回。
 - `--info-cache-entries` 默认 4096。按原始层 digest 缓存从 Mooncake 成功解析的 blob 总长，容量满时淘汰最久未使用项。同一 digest 的并发首次查询合并，缺失、错误和回源得到的长度均不进入缓存。设为 0 可直接读取 Mooncake，便于对照测试。
 
 缺块时使用 OverlayBD 请求携带的 HTTP(S) 下载地址，可跟随重定向。只有发往原 registry 的 blob 请求使用对应的 registry 凭证。
@@ -177,7 +179,7 @@ CGO_ENABLED=1 CGO_LDFLAGS="-L$SDK_STATIC_BUILD" go build -tags mooncake -o image
 tail -f logs/mirror.log | grep --line-buffered -E 'mooncake_(read|result)|blob_info_cache|origin_(start|http|result)'
 ```
 
-日志使用 klog 原生格式，行首包含级别、时间、进程号和 `文件.go:行号`，随后是事件名和结构化字段。`mooncake_read` 和对应的 `mooncake_result` 显示发起该次对象查询的同一行代码，例如 `blob.go` 中读取 chunk 的位置。按 `request_id` 关联同一次 HTTP 请求。字段 `client="docker"` 表示 Registry V2 入口，`client="overlaybd"` 表示 accelerator 入口。`mooncake_read` 在提交存储读取时打印完整 key 和操作（`get` 或 `size`），`mooncake_result` 记录 `hit`、`miss` 或 `error`。一个大的 Range 可出现同一 data key 的多条 get_range 记录，offset 和 length 标识每次实际读取的范围；命中镜像站进程内的总长度缓存时会看到 `blob_info_cache`，并发请求共用一次 info 查询时可看到 `result="shared"`。
+日志使用 klog 原生格式，行首包含级别、时间、进程号和 `文件.go:行号`，随后是事件名和结构化字段。`mooncake_read` 和对应的 `mooncake_result` 显示发起该次对象查询的同一行代码，例如 `blob.go` 中读取层数据的位置。按 `request_id` 关联同一次 HTTP 请求。字段 `client="docker"` 表示 Registry V2 入口，`client="overlaybd"` 表示 accelerator 入口。`mooncake_read` 在提交存储读取时打印完整 key 和操作（`get`、`size` 或 `get_range`），`mooncake_result` 记录 `hit`、`miss` 或 `error`。一个大的 Range 可出现同一 data key 的多条 get_range 记录，offset 和 length 标识每次实际读取的范围；命中镜像站进程内的总长度缓存时会看到 `blob_info_cache`，并发请求共用一次布局查询时可看到 `result="shared"`。
 
 `origin_start` 给出触发回源的 key、主机、原因（`layer_missing`、`chunk_missing`、`info_missing` 或 `url_mapping_missing`）和回源区间。`origin_http` 记录已知 digest 的源站读取收到的 HTTP 状态，`origin_result` 记录本次回源结果。直转未知 digest 的下载请求在 `origin_result` 中记录上游状态（0 表示未收到响应）。日志省略下载路径、查询串和鉴权头。manifest 缺失时 mirror 返回 404，后续 Docker 自行回源的请求只能从 Docker 侧观测。
 
