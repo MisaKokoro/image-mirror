@@ -2,8 +2,11 @@ package mooncake
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"sync"
+
+	"github.com/MisaKokoro/image-mirror/internal/objectstore"
 )
 
 type readResult struct {
@@ -13,10 +16,11 @@ type readResult struct {
 }
 
 type readOp struct {
-	ctx      context.Context
-	key      string
-	sizeOnly bool
-	reply    chan readResult
+	ctx            context.Context
+	key            string
+	offset, length int64
+	sizeOnly       bool
+	reply          chan readResult
 }
 
 type readPool struct {
@@ -45,17 +49,26 @@ func (s *readPool) serve(read func(readOp) readResult) {
 }
 
 func (s *readPool) Size(ctx context.Context, key string) (int64, error) {
-	result := s.read(ctx, key, true)
+	result := s.read(readOp{ctx: ctx, key: key, sizeOnly: true})
 	return result.size, result.err
 }
 
 func (s *readPool) Get(ctx context.Context, key string) ([]byte, error) {
-	result := s.read(ctx, key, false)
+	result := s.read(readOp{ctx: ctx, key: key})
 	return result.data, result.err
 }
 
-func (s *readPool) read(ctx context.Context, key string, sizeOnly bool) readResult {
-	op := readOp{ctx: ctx, key: key, sizeOnly: sizeOnly, reply: make(chan readResult, 1)}
+func (s *readPool) GetRange(ctx context.Context, key string, offset, length int64) ([]byte, error) {
+	if offset < 0 || length <= 0 || length > objectstore.MaxChunkSize {
+		return nil, fmt.Errorf("invalid Mooncake read offset %d length %d", offset, length)
+	}
+	result := s.read(readOp{ctx: ctx, key: key, offset: offset, length: length})
+	return result.data, result.err
+}
+
+func (s *readPool) read(op readOp) readResult {
+	ctx := op.ctx
+	op.reply = make(chan readResult, 1)
 	select {
 	case <-s.stop:
 		return readResult{err: fs.ErrClosed}

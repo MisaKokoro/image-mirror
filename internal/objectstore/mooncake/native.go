@@ -3,9 +3,10 @@
 package mooncake
 
 /*
-#cgo LDFLAGS: -lmooncake_store
+#cgo CFLAGS: -I${SRCDIR}/../../../native/mooncake
+#cgo LDFLAGS: -limage_mirror_sdk
 #include <stdlib.h>
-#include <store_c.h>
+#include "bridge.h"
 */
 import "C"
 
@@ -39,12 +40,12 @@ func (s *readPool) run(cfg Config, transport sdkTransport, ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(s.done)
-	h := C.mooncake_store_create()
+	h := C.mirror_create()
 	if h == nil {
 		ready <- errors.New("Mooncake create failed")
 		return
 	}
-	defer C.mooncake_store_destroy(h)
+	defer C.mirror_destroy(h)
 	if err := transport.setup(h, cfg); err != nil {
 		ready <- err
 		return
@@ -57,11 +58,11 @@ func (s *readPool) run(cfg Config, transport sdkTransport, ready chan<- error) {
 			return
 		}
 		defer C.free(buf)
-		if rc := C.mooncake_store_register_buffer(h, buf, objectstore.MaxChunkSize); rc != 0 {
+		if rc := C.mirror_register(h, buf, objectstore.MaxChunkSize); rc != 0 {
 			ready <- fmt.Errorf("Mooncake buffer registration: %d", rc)
 			return
 		}
-		defer C.mooncake_store_unregister_buffer(h, buf)
+		defer C.mirror_unregister(h, buf)
 		buffers = append(buffers, buf)
 	}
 	var workers sync.WaitGroup
@@ -79,10 +80,14 @@ func (s *readPool) run(cfg Config, transport sdkTransport, ready chan<- error) {
 // OBJECT_NOT_FOUND in the Mooncake SDK.
 const objectNotFound = -704
 
-func readObject(h C.mooncake_store_t, buf unsafe.Pointer, op readOp) readResult {
+func readObject(h *C.mirror_store, buf unsafe.Pointer, op readOp) readResult {
 	k := C.CString(op.key)
 	defer C.free(unsafe.Pointer(k))
-	n := C.mooncake_store_get_size(h, k)
+	if op.length > 0 {
+		got := C.mirror_range(h, k, buf, C.size_t(op.offset), C.size_t(op.length))
+		return copyRead(buf, int64(got), op.length)
+	}
+	n := C.mirror_size(h, k)
 	if n == objectNotFound {
 		return readResult{err: fs.ErrNotExist}
 	}
@@ -102,18 +107,21 @@ func readObject(h C.mooncake_store_t, buf unsafe.Pointer, op readOp) readResult 
 			return readResult{err: fmt.Errorf("allocate %d byte read buffer", n)}
 		}
 		defer C.free(buf)
-		if rc := C.mooncake_store_register_buffer(h, buf, C.size_t(n)); rc != 0 {
+		if rc := C.mirror_register(h, buf, C.size_t(n)); rc != 0 {
 			return readResult{err: fmt.Errorf("register %d byte read buffer: %d", n, rc)}
 		}
-		defer C.mooncake_store_unregister_buffer(h, buf)
+		defer C.mirror_unregister(h, buf)
 	}
-	got := C.mooncake_store_get_into(h, k, buf, C.size_t(n))
+	got := C.mirror_get(h, k, buf, C.size_t(n))
+	return copyRead(buf, int64(got), int64(n))
+}
+
+func copyRead(buf unsafe.Pointer, got, n int64) readResult {
 	if got == objectNotFound {
 		return readResult{err: fs.ErrNotExist}
 	}
 	if got != n {
 		return readResult{err: fmt.Errorf("Mooncake read returned %d, expected %d", got, n)}
 	}
-	result.data = append([]byte(nil), unsafe.Slice((*byte)(buf), int(n))...)
-	return result
+	return readResult{size: n, data: append([]byte(nil), unsafe.Slice((*byte)(buf), int(n))...)}
 }

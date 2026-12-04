@@ -5,7 +5,7 @@ import "fmt"
 // DefaultProtocol is used by existing configurations that omit the transport.
 const DefaultProtocol = "tcp"
 
-// sdkTransport contains the transport-specific arguments to mooncake_store_setup.
+// sdkTransport contains the transport-specific arguments to the C++ SDK setup.
 // All reads on the resulting handle use the transport selected at setup.
 type sdkTransport struct {
 	protocol   string

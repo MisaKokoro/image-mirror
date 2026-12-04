@@ -1,4 +1,4 @@
-// Package mooncake adapts the native Mooncake SDK to a read-only object store.
+// Package mooncake adapts the Mooncake C++ SDK to a read-only object store.
 package mooncake
 
 import (

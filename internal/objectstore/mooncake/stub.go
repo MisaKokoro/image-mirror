@@ -7,5 +7,5 @@ import (
 )
 
 func openSDK(cfg Config, transport sdkTransport) (Client, error) {
-	return nil, errors.New("enable cgo, build with -tags mooncake and link libmooncake_store")
+	return nil, errors.New("enable cgo, build with -tags mooncake and link libimage_mirror_sdk")
 }
