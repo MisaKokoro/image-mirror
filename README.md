@@ -108,10 +108,45 @@ server = "https://registry-1.docker.io"
   capabilities = ["pull", "resolve"]
 ```
 
-将以下字段合并到 OverlayBD 配置。代理处理 `/accelerator/<原始 blob URL>` 的 Range 请求。客户端版本若先访问源站以探测 URL 或鉴权，源站也需要从 VM 可达。
+### OverlayBD 的首次探测与本地 blob 缓存
+
+这两项修改位于 OverlayBD v1.0.18 的 `overlaybd-tcmu`，可以搭配官方 overlaybd-snapshotter v1.4.5。自行部署时，在 v1.0.18 源码上应用补丁并编译 `overlaybd-tcmu`。测试套件已将定制二进制命名为 `bin/overlaybd-tcmu-registry-url`。[OverlayBD v1.0.18 补丁](tests/e2e/patches/overlaybd-v1.0.18-accelerator-cache.patch)
+
+**手工部署**。将以下字段合并到 TCMU 实际加载的 `overlaybd.json`，确保运行账号可写缓存目录，然后重启 TCMU。示例使用测试机的 mirror 端口 `22888`。请将 `address` 换为从 TCMU 可达的 mirror 地址，保留结尾的 `/accelerator`。
 
 ```json
-{"p2pConfig":{"enable":true,"address":"http://127.0.0.1:5000/accelerator"}}
+{
+  "registryFsVersion": "v2",
+  "p2pConfig": {
+    "enable": true,
+    "address": "http://127.0.0.1:22888/accelerator",
+    "useRegistryUrl": true,
+    "keepLocalCache": true
+  }
+}
+```
+
+| 定制开关 | 开启后的行为 |
+| --- | --- |
+| `p2pConfig.useRegistryUrl` | 要求启用 P2P、使用 RegistryFS v2 并配置 accelerator 地址。首次打开冷层时，TCMU 通过 mirror 请求第一个字节，从响应的 `Content-Range` 获取层总长。后续远端 Range 请求沿用同一个原始 registry blob URL，mirror 可稳定解析层 digest。关闭时沿用上游流程，TCMU 会先直连源仓解析实际下载地址，重定向可能使后续请求携带 CDN URL。 |
+| `p2pConfig.keepLocalCache` | 在 P2P 路径前启用 `cacheConfig` 配置的本地 blob 缓存。读过的原始压缩层区间可被后续读取复用，命中该区间时无需再次请求 mirror 或 Mooncake。套件将它写入 `data/cache/`。`gzipCacheConfig` 单独控制 gzip 缓存。关闭此开关时，P2P 读取绕过本地 blob 缓存。 |
+
+两个开关在补丁中均默认为 `false`。启用 `useRegistryUrl` 后，缺块回源、源仓鉴权和重定向由 image-mirror 处理，私有源仓的回源凭据需要配置在 mirror 侧。若 mirror 不可达或回源失败，TCMU 会向上层报告读取失败。
+
+**验证**。测试机上首次打开 Alpine 原始层时，TCMU 日志记录了 `offset=0 count=1`，对应以下请求。随后读取其他区间时会使用相同的路径和新的 Range。
+
+```http
+GET /accelerator/https://registry-1.docker.io/v2/library/alpine/blobs/sha256:26089ff12bb135aa8812e1bf486b799444fdf6cac9f60bf694ac523fbb8ad19a HTTP/1.1
+Host: 127.0.0.1:22888
+Range: bytes=0-0
+```
+
+在套件中运行容器、实际读取层内文件时，可用以下命令查看 TCMU 发出的 Range 和 mirror 收到的请求。验证缓存时，先读一次冷区间，再重新打开同一层读取相同内容，对照 `data/cache/` 和两次读取期间新增的请求。单独执行 `docker pull` 不一定触发原始层数据读取。
+
+```sh
+grep -F 'registry accelerator GET' logs/overlaybd.log | tail
+grep -F 'client="overlaybd"' logs/mirror.log | tail
+du -sh data/cache
 ```
 
 容器运行时配置见 [containerd Registry Hosts](https://github.com/containerd/containerd/blob/main/docs/hosts.md)。OverlayBD 请求格式见 [上游 RegistryFS](https://github.com/containerd/overlaybd/blob/main/src/overlaybd/registryfs/registryfs_v2.cpp)。
