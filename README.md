@@ -40,17 +40,98 @@ Docker 的 blob GET/HEAD 定位到 `meta/<digest>`。缺失时返回 404 BLOB_UN
 
 ## 构建与运行
 
-使用 Go 1.26 和与集群匹配的 Mooncake C++ SDK 源码、构建依赖。以下命令在仓库根目录执行，`$SDK_BUILD` 指向专供 mirror 使用的 SDK 构建目录，沿用该 SDK 所需的 CMake 配置（编译器、依赖路径和传输后端选项）。CMake 3.19 或更高版本可在原版 SDK 构建中附加本仓库的适配库目标。
+有配套 C++ 头文件和 `libmooncake_store.so` 时，直接从第二步开始。以下命令在 Linux 上执行，Mooncake 构建选项按版本 `ad3e63a3` 验证。
+
+### 1. 从 Mooncake 源码构建导出 C++ 接口的 libmooncake_store.so
+
+准备与集群匹配的 Mooncake 源码、子模块和该版本的构建依赖。将 `MOONCAKE_SRC` 设为源码绝对路径，`SDK_BUILD` 使用独立目录。依赖安装在非系统目录时，沿用本机编译 Mooncake 所需的 CMake 搜索路径。
 
 ```sh
-cmake -S "$MOONCAKE_SRC" -B "$SDK_BUILD" -DWITH_STORE=ON -DBUILD_SHARED_LIBS=OFF \
-  -DCMAKE_PROJECT_mooncake_INCLUDE="$PWD/native/mooncake/attach.cmake"
-cmake --build "$SDK_BUILD" --target image_mirror_sdk -j
-export LD_LIBRARY_PATH="$SDK_BUILD:${LD_LIBRARY_PATH:-}"
-CGO_ENABLED=1 CGO_LDFLAGS="-L$SDK_BUILD" go build -tags mooncake -o image-mirror .
+export MOONCAKE_SRC=/path/to/Mooncake
+export SDK_BUILD="$PWD/build-mooncake-cpp"
+cmake -S "$MOONCAKE_SRC" -B "$SDK_BUILD" -DCMAKE_BUILD_TYPE=Release \
+  -DWITH_STORE=ON -DBUILD_SHARED_LIBS=ON -DWITH_STORE_C_SHARED=OFF \
+  -DUSE_TCP=ON -DWITH_STORE_RUST=OFF -DBUILD_UNIT_TESTS=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build "$SDK_BUILD" --target mooncake_store --parallel 8
+export SDK_LIBDIR="$SDK_BUILD/mooncake-store/src"
 ```
 
-部署时随 mirror 提供 `libimage_mirror_sdk.so` 及其动态依赖（可用 `ldd` 查看）。适配库持有一个 C++ RealClient，元数据读取和 layer 区间读取共用其注册缓冲区池。配置好 Mooncake 地址后运行：
+`BUILD_SHARED_LIBS=ON` 将 C++ 目标 `mooncake_store` 生成为共享库。`WITH_STORE_C_SHARED` 控制另一个只导出 `store_c.h` 接口的同名库，本次构建将它关闭。生成的 SDK 由 Store、传输引擎、Asio 等共享库组成，部署时动态加载器需要能找到它们。
+
+### 2. 用已有的 C++ 共享库编译 image-mirror
+
+进入 image-mirror 仓库根目录。使用 Go 1.26、C++20 编译器和与共享库匹配的开发头文件。使用现场 SDK 时，将 `SDK_LIBDIR` 设为 `libmooncake_store.so` 所在的绝对路径，将 `SDK_CXXFLAGS` 设为 SDK 提供的头文件搜索路径和 ABI、功能宏。如果 SDK 的 Asio 等依赖需要显式链接，将相应的 `-L`、`-l` 参数填入 `SDK_LDLIBS`。
+
+例如，若 SDK 安装在 `/opt/mooncake`，`real_client.h` 位于 `include` 下，其余依赖头文件可从系统路径找到，可按以下方式设置。若使用第一步的产物，则使用下方的构建目录示例。
+
+```sh
+SDK_LIBDIR=/opt/mooncake/lib
+SDK_CXXFLAGS="-I/opt/mooncake/include"
+```
+
+<details>
+<summary>使用第一步的源码构建目录时，直接从中取得这些参数</summary>
+
+下面从 CMake 为 `real_client.cpp` 生成的编译命令中复用头文件、宏和编译器参数，并链接该构建目录中的 Asio。
+
+```sh
+SDK_CXXFLAGS=$(python3 - "$SDK_BUILD/compile_commands.json" <<'PYFLAGS'
+import json, shlex, sys
+with open(sys.argv[1]) as f:
+    entry = next(e for e in json.load(f) if e["file"].endswith("/real_client.cpp"))
+args = shlex.split(entry["command"])
+print(shlex.join(a for a in args[1:args.index("-o")] if a != "-Dmooncake_store_EXPORTS"))
+PYFLAGS
+)
+SDK_LDLIBS="-L$SDK_BUILD/mooncake-common -lasio"
+export LD_LIBRARY_PATH="$SDK_BUILD/mooncake-common${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+```
+
+</details>
+
+```sh
+nm -D -C --defined-only "$SDK_LIBDIR/libmooncake_store.so" | grep -F 'mooncake::RealClient::get_into_ranges('
+export LD_LIBRARY_PATH="$SDK_LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+CGO_ENABLED=1 CGO_CXXFLAGS="-O2 $SDK_CXXFLAGS" CGO_LDFLAGS="-L$SDK_LIBDIR ${SDK_LDLIBS:-}" \
+  go build -tags 'mooncake,mooncake_cpp_shared' -o image-mirror .
+ldd -r ./image-mirror
+```
+
+第一条命令应输出 Range 方法的定义。`go build` 会把 C++ 适配代码编入 image-mirror。`ldd -r` 应显示预期的 `libmooncake_store.so` 路径，且所有依赖和符号都能解析。首次接入一个 SDK 版本时，可对已预热的 layer 发起一次非零偏移 Range 请求，核对返回字节。
+
+<details>
+<summary>其他构建方式（单文件静态版和独立适配库）</summary>
+
+### 单文件静态部署
+
+以下命令在 Linux 构建机的仓库根目录执行，使用 Go 1.26、C/C++ 工具链、CMake 3.19+、pkg-config 和与集群匹配的 Mooncake SDK 源码。`MOONCAKE_SRC` 指向 SDK 源码，`SDK_STATIC_BUILD` 指向其构建目录。沿用 SDK 所需的依赖路径和 TCP 后端选项。
+
+```sh
+SDK_STATIC_BUILD="$PWD/build-mooncake-static"
+cmake -S "$MOONCAKE_SRC" -B "$SDK_STATIC_BUILD" -DWITH_STORE=ON -DWITH_STORE_C_SHARED=ON \
+  -DBUILD_SHARED_LIBS=OFF -DCMAKE_PROJECT_mooncake_INCLUDE="$PWD/native/mooncake/attach.cmake"
+./native/mooncake/build-static.sh "$SDK_STATIC_BUILD" ./image-mirror
+```
+
+脚本复用 CMake 构建目录里的静态归档，使用 Go 的外部链接器把适配层、Mooncake Store、传输引擎、Asio 和系统依赖链接到同一个 ELF。`WITH_STORE_C_SHARED=ON` 用于启用此版 SDK 定义的 `asio_static` 目标。已有按上述选项配置的构建目录时，只需执行第二条命令。
+
+构建机需要安装对应架构的静态开发库，包括 libstdc++、glibc、glog/gflags、yaml-cpp、jsoncpp、xxhash、zstd、liburing、numa、libibverbs、libcurl 及其静态依赖。脚本通过 `pkg-config --static` 获取 libcurl、glog 和 libibverbs 的传递依赖。库位于自定义目录时设置 `LIBRARY_PATH` 和 `PKG_CONFIG_PATH`。发行版的 .pc 文件遗漏私有依赖时，可通过 `IMAGE_MIRROR_EXTRA_LIBS` 补充链接参数。
+
+部署时将生成的 `image-mirror` 复制到同架构的 Linux 服务器即可。可以用 `file ./image-mirror` 确认显示 `statically linked`，并用 `readelf -d ./image-mirror` 确认没有 `NEEDED` 条目。域名解析和 HTTPS 回源仍使用现场的 DNS 配置和 CA 证书。此构建方式已验证 Mooncake TCP 后端。
+
+若需要原有共享库构建，在上述 CMake 配置后执行以下命令，部署时一并提供 `libimage_mirror_sdk.so` 及其动态依赖。
+
+```sh
+cmake --build "$SDK_STATIC_BUILD" --target image_mirror_sdk -j
+export LD_LIBRARY_PATH="$SDK_STATIC_BUILD:${LD_LIBRARY_PATH:-}"
+CGO_ENABLED=1 CGO_LDFLAGS="-L$SDK_STATIC_BUILD" go build -tags mooncake -o image-mirror .
+```
+
+</details>
+
+### 启动镜像站
+
+配置 Mooncake 地址后运行镜像站。
 
 ```sh
 ./image-mirror -listen "$MIRROR_LISTEN" -master "$MOONCAKE_MASTER" \

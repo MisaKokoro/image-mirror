@@ -1,3 +1,5 @@
+//go:build mooncake && mooncake_cpp_shared && !mooncake_static && cgo
+
 #include "bridge.h"
 #include "real_client.h"
 #include <memory>

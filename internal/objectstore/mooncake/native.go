@@ -4,7 +4,9 @@ package mooncake
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../../native/mooncake
-#cgo LDFLAGS: -limage_mirror_sdk
+#cgo !mooncake_static,!mooncake_cpp_shared LDFLAGS: -limage_mirror_sdk
+#cgo mooncake_cpp_shared,!mooncake_static CXXFLAGS: -std=c++20 -I${SRCDIR}/../../../native/mooncake
+#cgo mooncake_cpp_shared,!mooncake_static LDFLAGS: -lmooncake_store -lstdc++
 #include <stdlib.h>
 #include "bridge.h"
 */
