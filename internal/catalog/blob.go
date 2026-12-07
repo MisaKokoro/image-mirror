@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/MisaKokoro/image-mirror/internal/accesslog"
+	"github.com/MisaKokoro/image-mirror/internal/objectstore"
 	"github.com/opencontainers/go-digest"
 )
 
@@ -61,14 +62,13 @@ func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte
 			yield(nil, fmt.Errorf("invalid range [%d,%d) for %s", start, end, b.digest))
 			return
 		}
-		chunkSize := b.repo.chunkSize
 		upstream := b.remote
 		for pos := start; pos < end; {
 			if err := ctx.Err(); err != nil {
 				yield(nil, err)
 				return
 			}
-			next := pos + min(chunkSize, end-pos)
+			next := pos + min(objectstore.MaxChunkSize, end-pos)
 			key := layerKey(b.digest)
 			reason := "layer_missing"
 			var data []byte
@@ -107,7 +107,7 @@ func (b *Blob) ReadRange(ctx context.Context, start, end int64) iter.Seq2[[]byte
 
 // Legacy chunks are stored by aligned block index and must be read in full.
 func (b *Blob) readLegacy(ctx context.Context, pos, end int64) ([]byte, string, int64, error) {
-	block := b.repo.chunkSize
+	block := b.repo.legacyChunkSize
 	index := pos / block
 	base := index * block
 	length := min(block, b.size-base)

@@ -30,7 +30,7 @@
 | `blob/<digest>/data` | 原始压缩 layer 的完整字节，一个可驱逐对象。长度由 SDK 查询。 |
 | `url/<sha256-digest>` | 可选重定向映射。摘要输入为 `scheme://host/escaped-path`，value 为 digest，兼容带 digest 的历史 JSON 对象 |
 
-预热端校验摘要，用 hard pin 保留 ref、manifest 和 meta，最后发布 tag。整层对象需要 storage 的单个 segment 有足够连续空间。当前在 offset 分配器、TCP、内存副本上验证。镜像站以 SDK 的 `GetSize` 获取层长，缓存后用 `get_into_ranges` 读取 HTTP 请求指定的字节。超过单次读取窗口的请求会分段流式返回。对象缺失时按请求区间回源。
+预热端校验摘要，用 hard pin 保留 ref、manifest 和 meta，最后发布 tag。整层对象需要 storage 的单个 segment 有足够连续空间。当前在 offset 分配器、TCP、内存副本上验证。镜像站以 SDK 的 `GetSize` 获取层长，缓存后用 `get_into_ranges` 读取 HTTP 请求指定的字节。16 MiB 以内的区间一次读取，超过 16 MiB 的请求按 worker 缓冲区容量分段流式返回。对象缺失时按请求区间回源。
 
 同一 V1 前缀内可渐进迁移。查询布局时优先检查 `data`，缺失则检查旧版 `blob/<digest>/info`，按原先的 `chunks/<B>/<i>` 规则读取历史数据。已缓存的旧布局在缓存淘汰或进程重启后重新选择。旧镜像站不能从新布局取层数据，先升级读取端再预热。config 和 turboOCI 元数据继续使用整对象读取。
 
@@ -103,7 +103,7 @@ export CMAKE_PREFIX_PATH="$YLT_PREFIX${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 
 ```sh
 ./image-mirror -listen "$MIRROR_LISTEN" -master "$MOONCAKE_MASTER" \
-  -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP" --chunksize 256KiB
+  -metadata "$MOONCAKE_METADATA" -local "$MOONCAKE_LOCAL_IP"
 ```
 
 也可以用 `./image-mirror --config config/image-mirror.json` 启动。测试套件的 `./test.sh init` 会生成这个文件。手工部署时可使用如下 JSON：
@@ -116,7 +116,6 @@ export CMAKE_PREFIX_PATH="$YLT_PREFIX${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
   "protocol": "tcp",
   "listen": "127.0.0.1:22408",
   "timeout": "10s",
-  "chunksize": 262144,
   "read-workers": 4,
   "info-cache-entries": 4096
 }
@@ -126,7 +125,7 @@ export CMAKE_PREFIX_PATH="$YLT_PREFIX${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 
 `--protocol tcp` 选择 image-mirror 读取 Mooncake 对象时的传输协议，目前支持 TCP。省略该参数时默认使用 TCP。客户端启动时选择一次协议，所有读取 worker 共用该客户端。增加 UB、RDMA 等协议时，在 `internal/objectstore/mooncake/transport.go` 中添加对应的客户端初始化逻辑。
 
-`--chunksize` 设置单次 SDK Range 的最大长度，读取历史分块时仍需与历史块大小一致。默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
+`--chunksize` 只用于读取历史分块对象，须与旧数据的预热块大小一致。默认 256 KiB，支持 1 字节至 16 MiB，可用字节整数或 KiB、MiB 后缀。
 
 并发读取参数：
 

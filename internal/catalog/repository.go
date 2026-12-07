@@ -23,19 +23,19 @@ type RangeReader interface {
 }
 
 type Repository struct {
-	info       *blobInfoCache
-	store      objectstore.Reader
-	chunkSize  int64
-	timeout    time.Duration
-	openOrigin OpenOrigin
+	info            *blobInfoCache
+	store           objectstore.Reader
+	legacyChunkSize int64
+	timeout         time.Duration
+	openOrigin      OpenOrigin
 }
 
 // LayoutRoot is shared with the preheater and versions the on-store format.
 const LayoutRoot = "image-mirror/v1/"
 
 // New applies timeout per storage or origin operation. A nil openOrigin disables fallback.
-func New(store objectstore.Reader, chunkSize int64, timeout time.Duration, openOrigin OpenOrigin, infoCacheEntries int) *Repository {
-	return &Repository{info: newBlobInfoCache(infoCacheEntries), store: store, chunkSize: chunkSize, timeout: timeout, openOrigin: openOrigin}
+func New(store objectstore.Reader, legacyChunkSize int64, timeout time.Duration, openOrigin OpenOrigin, infoCacheEntries int) *Repository {
+	return &Repository{info: newBlobInfoCache(infoCacheEntries), store: store, legacyChunkSize: legacyChunkSize, timeout: timeout, openOrigin: openOrigin}
 }
 
 func (r *Repository) ResolveTag(ctx context.Context, canonicalTag string) (digest.Digest, error) {

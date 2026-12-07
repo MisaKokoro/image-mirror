@@ -22,7 +22,7 @@
 2. 解析 manifest 描述符，校验 config 和各层元数据包的大小及 digest，分别整存到 `meta/<D>`。对每个 target digest 取得原始压缩层，校验摘要，整存到 `blob/<D>/data`。按内容寻址的重复写入应验证已有内容。
 3. 写入并校验 manifest；若发布 index，先准备其引用的子 manifest。所有依赖写入成功后，最后更新并验证 `ref/<R>:<tag>`。依赖写入失败时停止发布该 tag。
 
-当前 TCP 内存存储使用 offset 分配器时，单个 segment 需要有足够连续空间容纳整层。在测试机上已验证 1 GiB 原始层整存并按区间读取。`--chunksize` 在整层布局中只控制读取窗口；调节窗口无需改 key 或重新预热。
+当前 TCP 内存存储使用 offset 分配器时，单个 segment 需要有足够连续空间容纳整层。在测试机上已验证 1 GiB 原始层整存并按区间读取。整层按请求的偏移和长度读取，单次最多使用一个 worker 的 16 MiB 缓冲区。
 
 ## Docker 和 OverlayBD 怎样读取
 
@@ -41,7 +41,7 @@ GET /accelerator/http://127.0.0.1:22886/v2/library/busybox/blobs/sha256:821d9daf
 Range: bytes=4096-8191
 ```
 
-命中时，镜像站从 `image-mirror/v1/blob/sha256:821d9dafb26dc8e4afce2273366520f49e38f8f679a72fc512f2a83e62f442b7/data` 读取 offset 4096、length 4096（假设窗口至少 4096 字节），返回以下响应头及这 4096 字节。
+命中时，镜像站从 `image-mirror/v1/blob/sha256:821d9dafb26dc8e4afce2273366520f49e38f8f679a72fc512f2a83e62f442b7/data` 读取 offset 4096、length 4096，返回以下响应头及这 4096 字节。
 
 ```http
 HTTP/1.1 206 Partial Content
@@ -49,7 +49,7 @@ Content-Range: bytes 4096-8191/1896265
 Content-Length: 4096
 ```
 
-超过窗口的请求按升序从同一对象读取多个区间。镜像站可按 D 缓存成功取得的层长和布局。数字总长同样用于 TCMU 首字节探测、后缀 Range 和越界判断。请求起点越界时返回 416 和 `Content-Range: bytes */N`。
+超过 16 MiB 的请求按升序从同一对象读取多个区间。镜像站可按 D 缓存成功取得的层长和布局。数字总长同样用于 TCMU 首字节探测、后缀 Range 和越界判断。请求起点越界时返回 416 和 `Content-Range: bytes */N`。
 
 ## 驱逐、回源与旧数据
 

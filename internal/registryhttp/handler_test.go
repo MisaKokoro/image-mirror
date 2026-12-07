@@ -8,12 +8,14 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/MisaKokoro/image-mirror/internal/catalog"
+	"github.com/MisaKokoro/image-mirror/internal/objectstore"
 	"github.com/MisaKokoro/image-mirror/internal/registryhttp"
 	"github.com/MisaKokoro/image-mirror/internal/upstream"
 	"github.com/opencontainers/go-digest"
@@ -451,12 +453,29 @@ func TestWholeLayerRangesAndEviction(t *testing.T) {
 	m := registryhttp.New(catalog.New(store, 4, time.Second, upstream.Open, 32), upstream.DownloadClient(time.Second))
 	target := "/accelerator/" + origin.URL + "/v2/team/demo/blobs/" + d
 	w := request(m, "GET", target, "bytes=3-8")
-	if w.Code != 206 || w.Body.String() != "345678" || fmt.Sprint(store.spans) != "[[3 4] [7 2]]" || len(originRanges) != 0 {
+	if w.Code != 206 || w.Body.String() != "345678" || !slices.Equal(store.spans, [][2]int64{{3, 6}}) || len(originRanges) != 0 {
 		t.Fatal(w.Code, w.Body.String(), store.spans, originRanges)
 	}
 	delete(store.objects, key)
-	w = request(m, "GET", target, "bytes=-3")
-	if w.Code != 206 || w.Body.String() != "789" || w.Header().Get("Content-Range") != "bytes 7-9/10" || fmt.Sprint(originRanges) != "[bytes=7-9]" {
+	w = request(m, "GET", target, "bytes=-7")
+	if w.Code != 206 || w.Body.String() != "3456789" || w.Header().Get("Content-Range") != "bytes 3-9/10" || fmt.Sprint(originRanges) != "[bytes=3-9]" {
 		t.Fatal(w, originRanges)
+	}
+}
+
+func TestWholeLayerRangeExceedsWorkerBuffer(t *testing.T) {
+	const capacity = objectstore.MaxChunkSize
+	data := make([]byte, capacity+8)
+	data[capacity+3] = 1
+	d := digest.FromBytes(data).String()
+	store := &rangeOnly{objects: objects{"blob/" + d + "/data": data}}
+	m := registryhttp.New(catalog.New(store, 256<<10, time.Second, nil, 0), nil)
+	target := "/accelerator/https://registry.example/v2/team/repo/blobs/" + d
+	w := request(m, "GET", target, fmt.Sprintf("bytes=3-%d", capacity+3))
+	if w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), data[3:capacity+4]) {
+		t.Fatalf("status %d, returned %d bytes", w.Code, w.Body.Len())
+	}
+	if !slices.Equal(store.spans, [][2]int64{{3, capacity}, {3 + capacity, 1}}) {
+		t.Fatalf("unexpected SDK reads %v", store.spans)
 	}
 }

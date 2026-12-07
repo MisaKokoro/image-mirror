@@ -32,7 +32,7 @@
 
 测试本分支时，将同次构建的 `libimage_mirror_sdk.so` 放入测试目录的 `lib/`，或通过 `./test.sh init --mooncake-lib-dir /path/to/sdk-libs` 指定动态库目录。
 
-`./test.sh init --chunksize 1MiB` 将 mirror 的单次 Range 读取窗口设为 1 MiB。新预热层只有一个 data 对象，更换窗口无需重新预热。
+`./test.sh init --chunksize 1MiB` 适用于按 1 MiB 分块预热的历史对象。新预热层按整层存储，测试时可省略此参数。
 
 ## 单独运行 Mooncake
 
@@ -82,7 +82,7 @@
 
 | init 参数 | 用途 |
 | --- | --- |
-| `--chunksize`（兼容 `--chunk-size`） | 代理单次读取窗口，默认 256 KiB。接受字节整数或 KiB、MiB 后缀，范围为 1 字节至 16 MiB |
+| `--chunksize`（兼容 `--chunk-size`） | 历史对象的预热块大小，默认 256 KiB。接受字节整数或 KiB、MiB 后缀，范围为 1 字节至 16 MiB |
 | `--mirror-listen-host`、`--mirror-port`、`--timeout` | image-mirror 监听地址、端口和单次读取超时 |
 | `--registry-listen-host`、`--registry-port` | 测试源仓监听地址与端口 |
 | `--tcmu-proxy` | TCMU 出站 HTTP CONNECT 代理，如 `http://127.0.0.1:7890`，默认直连 |
