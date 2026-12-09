@@ -31,7 +31,7 @@ type Repository struct {
 }
 
 // LayoutRoot is shared with the preheater and versions the on-store format.
-const LayoutRoot = "image-mirror/v1/"
+const LayoutRoot = "image-mirror/v2/"
 
 // New applies timeout per storage or origin operation. A nil openOrigin disables fallback.
 func New(store objectstore.Reader, legacyChunkSize int64, timeout time.Duration, openOrigin OpenOrigin, infoCacheEntries int) *Repository {

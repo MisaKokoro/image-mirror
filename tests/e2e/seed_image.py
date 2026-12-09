@@ -1,4 +1,4 @@
-"""Stage a linux/arm64 source image, convert it locally and publish its Mooncake V1 ref."""
+"""Stage a linux/arm64 source image, convert it locally and publish its Mooncake V2 ref."""
 import argparse
 import hashlib
 import json

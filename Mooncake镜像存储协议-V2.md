@@ -1,6 +1,6 @@
-# image-mirror 与预热端的 Mooncake 存储协议 V1
+# image-mirror 与预热端的 Mooncake 存储协议 V2
 
-本协议适用于 `feat/cpp-sdk-layer-range`。每个原始压缩层按内容摘要存为一个 Mooncake 对象。OverlayBD 请求其中一段数据时，image-mirror 查询对象长度，通过 Mooncake C++ SDK 直接读取指定偏移和长度。所有 key 共用固定前缀 `image-mirror/v1/`。
+本协议适用于 `feat/cpp-sdk-layer-range`。每个原始压缩层按内容摘要存为一个 Mooncake 对象。OverlayBD 请求其中一段数据时，image-mirror 查询对象长度，通过 Mooncake C++ SDK 直接读取指定偏移和长度。所有 key 共用固定前缀 `image-mirror/v2/`。
 
 ## 对象与 key
 
@@ -41,7 +41,7 @@ GET /accelerator/http://127.0.0.1:22886/v2/library/busybox/blobs/sha256:821d9daf
 Range: bytes=4096-8191
 ```
 
-命中时，镜像站从 `image-mirror/v1/blob/sha256:821d9dafb26dc8e4afce2273366520f49e38f8f679a72fc512f2a83e62f442b7/data` 读取 offset 4096、length 4096，返回以下响应头及这 4096 字节。
+命中时，镜像站从 `image-mirror/v2/blob/sha256:821d9dafb26dc8e4afce2273366520f49e38f8f679a72fc512f2a83e62f442b7/data` 读取 offset 4096、length 4096，返回以下响应头及这 4096 字节。
 
 ```http
 HTTP/1.1 206 Partial Content

@@ -31,7 +31,7 @@ func (f readRange) ReadRange(ctx context.Context, start, end, size int64) ([]byt
 func TestBlobReadBoundaries(t *testing.T) {
 	const contents = "abcdefghij"
 	d := digest.FromString(contents)
-	root := "image-mirror/v1/blob/" + d.String() + "/"
+	root := "image-mirror/v2/blob/" + d.String() + "/"
 	var keys []string
 	store := readObject(func(ctx context.Context, key string) ([]byte, error) {
 		if _, ok := ctx.Deadline(); !ok {

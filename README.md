@@ -18,9 +18,9 @@
 
 ## 预热端存储约定
 
-预热发布顺序、完整 key 规则和 BusyBox 的 Range 读取示例见 [Mooncake 镜像存储协议 V1](Mooncake镜像存储协议-V1.md)。
+预热发布顺序、完整 key 规则和 BusyBox 的 Range 读取示例见 [Mooncake 镜像存储协议 V2](Mooncake镜像存储协议-V2.md)。
 
-所有 key 共用固定的布局版本 `image-mirror/v1/`。代理和预热端自动生成下列后缀。升级前使用其他存储前缀的部署需要把对象迁移到该路径或重新预热。
+所有 key 共用固定的布局版本 `image-mirror/v2/`。代理和预热端自动生成下列后缀。升级前使用其他存储前缀的部署需要把对象迁移到该路径或重新预热。
 
 | Key | Value |
 | --- | --- |
@@ -32,7 +32,7 @@
 
 预热端校验摘要，用 hard pin 保留 ref、manifest 和 meta，最后发布 tag。整层对象需要 storage 的单个 segment 有足够连续空间。当前在 offset 分配器、TCP、内存副本上验证。镜像站以 SDK 的 `GetSize` 获取层长，缓存后用 `get_into_ranges` 读取 HTTP 请求指定的字节。16 MiB 以内的区间一次读取，超过 16 MiB 的请求按 worker 缓冲区容量分段流式返回。对象缺失时按请求区间回源。
 
-同一 V1 前缀内可渐进迁移。查询布局时优先检查 `data`，缺失则检查旧版 `blob/<digest>/info`，按原先的 `chunks/<B>/<i>` 规则读取历史数据。已缓存的旧布局在缓存淘汰或进程重启后重新选择。旧镜像站不能从新布局取层数据，先升级读取端再预热。config 和 turboOCI 元数据继续使用整对象读取。
+同一 V2 前缀内可渐进迁移。查询布局时优先检查 `data`，缺失则检查旧版 `blob/<digest>/info`，按原先的 `chunks/<B>/<i>` 规则读取历史数据。已缓存的旧布局在缓存淘汰或进程重启后重新选择。旧镜像站不能从新布局取层数据，先升级读取端再预热。config 和 turboOCI 元数据继续使用整对象读取。
 
 Docker 客户端负责展开短名。在配置了 hosts.toml 的 Docker 28.5.2 上，`docker pull ubuntu:latest` 和 `docker pull docker.io/library/ubuntu:latest` 都向代理发出 `HEAD /v2/library/ubuntu/manifests/latest?ns=docker.io`。代理从 `ns` 读取源仓域名（含端口），从路径读取仓库名和 tag 或 digest。Registry V2 的 manifest 和 blob 请求缺少有效的唯一 `ns` 时返回 400。OverlayBD 的原始 registry URL 已含源仓地址，可直接解析。Docker Hub 的 `registry-1.docker.io` 和 `index.docker.io` 按同一源仓 `docker.io` 寻址。
 

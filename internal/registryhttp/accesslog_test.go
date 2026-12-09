@@ -76,18 +76,18 @@ func TestStorageAndOriginLogs(t *testing.T) {
 			t.Errorf("leaked signed URL: %s", logs)
 		}
 	}
-	check("HEAD", path+"?ns=registry.example", "", 200, "repository.go:", `client="docker"`, `op="size"`, `key="image-mirror/v1/meta/`+d, `result="hit"`)
+	check("HEAD", path+"?ns=registry.example", "", 200, "repository.go:", `client="docker"`, `op="size"`, `key="image-mirror/v2/meta/`+d, `result="hit"`)
 	check("GET", "/accelerator/"+origin.URL+path+"?signature=private-token", "bytes=1-2", 206,
-		"request_id=", `client="overlaybd"`, `result="miss"`, `key="image-mirror/v1/blob/`+d+"/chunks/4/0",
+		"request_id=", `client="overlaybd"`, `result="miss"`, `key="image-mirror/v2/blob/`+d+"/chunks/4/0",
 		`"origin_start"`, `reason="chunk_missing"`, ` range="bytes=1-2"`, "upstream_status=206", `"origin_result"`, `result="ok"`, "bytes=2")
 	check("HEAD", "/accelerator/"+origin.URL+path, "", 200, `"blob_info_cache"`, `result="hit"`)
 	if strings.Contains(output.String(), "mooncake_read") {
 		t.Fatal("cache hit logged as a storage read")
 	}
-	check("GET", "/accelerator/"+origin.URL+"/private-token/file?sig=private-token", "bytes=1-2", 206, `reason="url_mapping_missing"`, `key="image-mirror/v1/url/`, "upstream_status=206", `result="ok"`)
+	check("GET", "/accelerator/"+origin.URL+"/private-token/file?sig=private-token", "bytes=1-2", 206, `reason="url_mapping_missing"`, `key="image-mirror/v2/url/`, "upstream_status=206", `result="ok"`)
 	check("GET", "/accelerator/"+origin.URL+"/private-token/file?sig=private-token", "bytes=99-100", 416, `reason="url_mapping_missing"`, "upstream_status=416", `result="error"`)
 	check("HEAD", "/accelerator/"+origin.URL+"/v2/team/image/blobs/"+digest.FromString("second").String(), "", 200, `reason="info_missing"`, "upstream_status=200", `result="ok"`)
-	check("HEAD", "/v2/team/image/manifests/latest?ns=registry.example", "", 404, `key="image-mirror/v1/ref/registry.example/team/image:latest`, `result="miss"`)
+	check("HEAD", "/v2/team/image/manifests/latest?ns=registry.example", "", 404, `key="image-mirror/v2/ref/registry.example/team/image:latest`, `result="miss"`)
 	if strings.Contains(output.String(), "origin_start") {
 		t.Fatal("manifest miss logged as a mirror origin fetch")
 	}

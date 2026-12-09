@@ -1,4 +1,4 @@
-"""Mooncake V1 test writer. Use the Python SDK for hard pin and ref upsert."""
+"""Mooncake V2 test writer. Use the Python SDK for hard pin and ref upsert."""
 import ctypes
 import importlib.util
 import mmap
@@ -20,7 +20,7 @@ except ModuleNotFoundError as exc:
 
 
 class Writer:
-    prefix = 'image-mirror/v1/'
+    prefix = 'image-mirror/v2/'
 
     def __init__(self, local, metadata, master):
         self.client = sdk.MooncakeDistributedStore()
